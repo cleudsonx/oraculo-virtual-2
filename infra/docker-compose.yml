@@ -1,0 +1,36 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: acervo-vivo-pg
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-acervo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-acervo}
+      POSTGRES_DB: ${POSTGRES_DB:-acervo_vivo}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./seed.sql:/docker-entrypoint-initdb.d/01-seed.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-acervo} -d ${POSTGRES_DB:-acervo_vivo}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api-orchestrator:
+    build:
+      context: ../apps/api-orchestrator
+      dockerfile: ../../infra/Dockerfile.api
+    container_name: acervo-vivo-api
+    env_file:
+      - ../apps/api-orchestrator/.env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-acervo}:${POSTGRES_PASSWORD:-acervo}@postgres:5432/${POSTGRES_DB:-acervo_vivo}
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata:

@@ -1,0 +1,14 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --color-primary: #4f8cff;
+  --color-accent: #a855f7;
+}
+
+body {
+  background-color: #0d0f14;
+  color: #f3f4f6;
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+}
