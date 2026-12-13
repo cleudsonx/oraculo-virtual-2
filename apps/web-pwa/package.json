@@ -9,11 +9,14 @@
     "lint": "next lint"
   },
   "dependencies": {
+    "@mlc-ai/web-llm": "^0.2.79",
+    "@serwist/next": "^9.0.12",
     "firebase": "^11.0.2",
     "lucide-react": "^0.460.0",
     "next": "^15.1.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "serwist": "^9.0.12"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

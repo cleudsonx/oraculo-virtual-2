@@ -1,0 +1,49 @@
+name: CI & Deploy PWA (Cloudflare Pages)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/web-pwa/**"
+      - ".github/workflows/ci-deploy-pwa.yml"
+  workflow_dispatch:
+
+jobs:
+  build-pwa:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web-pwa
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: apps/web-pwa/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-pwa-next
+          path: apps/web-pwa/.next
+
+  deploy-pages:
+    needs: build-pwa
+    if: github.ref == 'refs/heads/main' && secrets.CLOUDFLARE_API_TOKEN != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: apps/web-pwa/package-lock.json
+      - run: npm --prefix apps/web-pwa ci
+      - run: npx --prefix apps/web-pwa @cloudflare/next-on-pages@1
+      - uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy apps/web-pwa/.vercel/output/static --project-name=acervo-vivo-pwa

@@ -1,0 +1,165 @@
+"use client";
+
+import { useState } from "react";
+import { Check, Copy, Flag, PanelRightOpen, Sparkles } from "lucide-react";
+import type { ChatMessageItem, CitationItem } from "@/lib/types";
+import { CitationChip } from "./CitationChip";
+
+const ENGINE_LABELS: Record<string, string> = {
+  extractive: "Extrativo • 0% Alucinação",
+  semantic_cache: "Cache Semântico",
+  webgpu_local: "WebGPU Local",
+  workers_ai: "Workers AI",
+};
+
+const SUGGESTED_CHIPS = [
+  {
+    label: "Definição de passe magnético",
+    prompt: "O que é o passe magnético e qual sua finalidade segundo as fontes?",
+  },
+  {
+    label: "Comparar 2010 vs 2022",
+    prompt: "Quais diferenças existem entre as diretrizes de 2010 e 2022 sobre passe magnético?",
+  },
+  {
+    label: "Guia de Estudo",
+    prompt: "Organize um guia de estudo sobre fluidoterapia com citações literais.",
+  },
+  {
+    label: "Roteiro de Aula",
+    prompt: "Estruture um roteiro de aula sobre atendimento fraterno e passe magnético.",
+  },
+];
+
+export function MessageList({
+  userName,
+  messages,
+  streaming,
+  onSuggestPrompt,
+  onSelectCitation,
+  onOpenStudio,
+  onFlagMessage,
+}: {
+  userName?: string;
+  messages: ChatMessageItem[];
+  streaming: boolean;
+  onSuggestPrompt: (prompt: string) => void;
+  onSelectCitation: (citation: CitationItem) => void;
+  onOpenStudio: (content: string) => void;
+  onFlagMessage: (messageId: string) => void;
+}) {
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const handleCopy = async (id: string, text: string) => {
+    await navigator.clipboard.writeText(text);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId(null), 2000);
+  };
+
+  if (messages.length === 0) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center px-4">
+        <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-1 text-[11px] text-gray-300">
+          <Sparkles className="h-3.5 w-3.5 text-accent-blue" />
+          <span>Acervo Vivo IA • Modo Canônico &amp; NotebookLM Studio</span>
+        </div>
+
+        <h1 className="bg-gradient-to-r from-white via-blue-100 to-purple-200 bg-clip-text text-center text-3xl font-semibold tracking-tight text-transparent sm:text-4xl">
+          Olá{userName ? `, ${userName.split(" ")[0]}` : ""}
+        </h1>
+        <p className="mt-2 max-w-xl text-center text-sm text-gray-400">
+          Explore seu acervo doutrinário com zero alucinação ou gere guias e roteiros no Estúdio.
+        </p>
+
+        <div className="mt-6 flex max-w-2xl flex-wrap justify-center gap-2">
+          {SUGGESTED_CHIPS.map((chip) => (
+            <button
+              key={chip.label}
+              type="button"
+              onClick={() => onSuggestPrompt(chip.prompt)}
+              className="rounded-full border border-white/10 bg-white/[0.04] px-3.5 py-1.5 text-xs text-gray-200 transition hover:border-accent-blue/50 hover:bg-white/10"
+            >
+              {chip.label}
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mx-auto w-full max-w-3xl flex-1 space-y-6 overflow-y-auto px-2 py-6">
+      {messages.map((msg) => (
+        <div
+          key={msg.id}
+          className={`flex flex-col ${msg.role === "user" ? "items-end" : "items-start"}`}
+        >
+          {msg.role === "user" ? (
+            <div className="max-w-xl rounded-3xl rounded-br-md bg-[#23262f] px-4 py-2.5 text-sm text-white">
+              {msg.content}
+            </div>
+          ) : (
+            <div className="w-full space-y-3 text-sm leading-relaxed text-gray-200">
+              <div className="flex items-center gap-2 text-xs font-medium text-accent-blue">
+                <Sparkles className="h-4 w-4" />
+                <span>Acervo Vivo</span>
+                {msg.engine_used && (
+                  <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-gray-300">
+                    {ENGINE_LABELS[msg.engine_used] ?? msg.engine_used}
+                  </span>
+                )}
+              </div>
+
+              <div className="whitespace-pre-wrap break-words pl-6">
+                {msg.content || (streaming ? "Consultando fontes autorizadas..." : "")}
+              </div>
+
+              {msg.citations.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pl-6">
+                  {msg.citations.map((c) => (
+                    <CitationChip key={c.chunk_id} citation={c} onSelect={onSelectCitation} />
+                  ))}
+                </div>
+              )}
+
+              {msg.content && (
+                <div className="flex flex-wrap items-center gap-2 pl-6 text-[11px] text-gray-400">
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(msg.id, msg.content)}
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 hover:bg-white/5 hover:text-gray-200"
+                  >
+                    {copiedId === msg.id ? (
+                      <Check className="h-3 w-3 text-emerald-400" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    {copiedId === msg.id ? "Copiado" : "Copiar"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenStudio(msg.content)}
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 hover:bg-white/5 hover:text-gray-200"
+                  >
+                    <PanelRightOpen className="h-3 w-3 text-accent-purple" />
+                    Abrir no Studio
+                  </button>
+                  {!msg.id.startsWith("local-") && (
+                    <button
+                      type="button"
+                      onClick={() => onFlagMessage(msg.id)}
+                      className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 hover:bg-red-500/10 hover:text-red-300"
+                    >
+                      <Flag className="h-3 w-3" />
+                      Sinalizar imprecisão
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}

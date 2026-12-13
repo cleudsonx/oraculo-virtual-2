@@ -9,7 +9,8 @@ import type { PublicBranding } from "@/lib/types";
 
 export default function LoginPage() {
   const router = useRouter();
-  const { profile, loading, error, signInWithGoogle, confirmLgpd } = useAuth();
+  const { profile, loading, error, demoEnabled, signInWithGoogle, signInDemo, confirmLgpd } =
+    useAuth();
   const [branding, setBranding] = useState<PublicBranding | null>(null);
   const [lgpdChecked, setLgpdChecked] = useState(false);
 
@@ -63,6 +64,32 @@ export default function LoginPage() {
             >
               Entrar com Google
             </button>
+
+            {demoEnabled && (
+              <div className="space-y-2 border-t border-white/10 pt-3">
+                <p className="text-center text-[11px] text-gray-400">
+                  Preview Interativo (Modo Demo Local)
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => signInDemo("admin")}
+                    className="rounded-xl border border-accent-blue/40 bg-accent-blue/10 px-3 py-2 text-xs font-medium text-accent-blue hover:bg-accent-blue/20"
+                  >
+                    Entrar como Admin
+                  </button>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => signInDemo("geral")}
+                    className="rounded-xl border border-white/15 bg-bg-surface px-3 py-2 text-xs font-medium text-gray-200 hover:bg-white/10"
+                  >
+                    Entrar como Visitante
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         ) : needsLgpd ? (
           <div className="space-y-4">

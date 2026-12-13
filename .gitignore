@@ -9,3 +9,7 @@ node_modules/
 .next/
 dist/
 build/
+next-env.d.ts
+*.tsbuildinfo
+apps/web-pwa/public/sw.js
+apps/web-pwa/public/swe-worker-*.js

@@ -6,15 +6,22 @@ import { acceptLgpd, fetchMe } from "@/lib/api";
 import { getFirebaseAuth, googleProvider } from "@/lib/firebase";
 import type { UserProfile } from "@/lib/types";
 
+const IS_DEMO_MODE =
+  process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_DEMO_MODE === "true";
+
+const DEMO_TOKEN_KEY = "acervo_demo_token";
+
 interface AuthContextValue {
   firebaseUser: FirebaseUser | null;
   profile: UserProfile | null;
   token: string | null;
   loading: boolean;
   error: string | null;
+  demoEnabled: boolean;
   impersonateLevel: number | null;
   setImpersonateLevel: (level: number | null) => void;
   signInWithGoogle: () => Promise<void>;
+  signInDemo: (role: "admin" | "geral") => Promise<void>;
   signOut: () => Promise<void>;
   confirmLgpd: () => Promise<void>;
   refreshProfile: () => Promise<void>;
@@ -30,9 +37,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [impersonateLevel, setImpersonateLevel] = useState<number | null>(null);
 
-  const loadProfile = useCallback(
-    async (fbUser: FirebaseUser, impLevel: number | null) => {
-      const idToken = await fbUser.getIdToken();
+  const loadWithToken = useCallback(
+    async (idToken: string, impLevel: number | null) => {
       setToken(idToken);
       const me = await fetchMe(idToken, impLevel);
       setProfile(me);
@@ -42,6 +48,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   useEffect(() => {
+    if (IS_DEMO_MODE && typeof window !== "undefined") {
+      const savedDemo = window.sessionStorage.getItem(DEMO_TOKEN_KEY);
+      if (savedDemo) {
+        loadWithToken(savedDemo, impersonateLevel)
+          .catch((err) => {
+            setError(err instanceof Error ? err.message : "Erro ao carregar demo.");
+            setProfile(null);
+          })
+          .finally(() => setLoading(false));
+        return;
+      }
+    }
+
     const auth = getFirebaseAuth();
     if (!auth) {
       setLoading(false);
@@ -56,7 +75,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       try {
-        await loadProfile(fbUser, impersonateLevel);
+        const idToken = await fbUser.getIdToken();
+        await loadWithToken(idToken, impersonateLevel);
       } catch (err) {
         setError(err instanceof Error ? err.message : "Erro ao carregar perfil.");
         setProfile(null);
@@ -65,19 +85,39 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     });
     return () => unsub();
-  }, [impersonateLevel, loadProfile]);
+  }, [impersonateLevel, loadWithToken]);
 
   const signInWithGoogle = async () => {
     const auth = getFirebaseAuth();
     if (!auth) {
-      setError("Firebase não configurado. Defina NEXT_PUBLIC_FIREBASE_* no .env.local.");
+      setError("Firebase não configurado. Use o Modo Demo Local ou defina NEXT_PUBLIC_FIREBASE_* no .env.local.");
       return;
     }
     setError(null);
     await signInWithPopup(auth, googleProvider);
   };
 
+  const signInDemo = async (role: "admin" | "geral") => {
+    if (!IS_DEMO_MODE) return;
+    const demoToken =
+      role === "admin"
+        ? "test:uid-demo-admin:admin@acervovivo.local:Admin Demo"
+        : "test:uid-demo-geral:visitante@acervovivo.local:Visitante Demo";
+    window.sessionStorage.setItem(DEMO_TOKEN_KEY, demoToken);
+    setLoading(true);
+    try {
+      await loadWithToken(demoToken, impersonateLevel);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Erro no Modo Demo.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const signOut = async () => {
+    if (typeof window !== "undefined") {
+      window.sessionStorage.removeItem(DEMO_TOKEN_KEY);
+    }
     const auth = getFirebaseAuth();
     if (auth) await fbSignOut(auth);
     setImpersonateLevel(null);
@@ -86,14 +126,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const confirmLgpd = async () => {
-    if (!token || !firebaseUser) return;
+    if (!token) return;
     await acceptLgpd(token);
-    await loadProfile(firebaseUser, impersonateLevel);
+    await loadWithToken(token, impersonateLevel);
   };
 
   const refreshProfile = async () => {
-    if (!firebaseUser) return;
-    await loadProfile(firebaseUser, impersonateLevel);
+    if (token) {
+      await loadWithToken(token, impersonateLevel);
+    } else if (firebaseUser) {
+      const idToken = await firebaseUser.getIdToken();
+      await loadWithToken(idToken, impersonateLevel);
+    }
   };
 
   return (
@@ -104,9 +148,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         token,
         loading,
         error,
+        demoEnabled: IS_DEMO_MODE,
         impersonateLevel,
         setImpersonateLevel,
         signInWithGoogle,
+        signInDemo,
         signOut,
         confirmLgpd,
         refreshProfile,

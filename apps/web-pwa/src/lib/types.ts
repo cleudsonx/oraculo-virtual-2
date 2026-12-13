@@ -42,3 +42,76 @@ export interface PublicBranding {
     default_role_slug: string;
   };
 }
+
+export type RigorMode = "canonical" | "synthesis";
+export type GemSlug =
+  | "oraculo_literal"
+  | "tutor_estudo"
+  | "comparador_versoes"
+  | "estruturador_roteiros";
+
+export type EngineUsed =
+  | "extractive"
+  | "semantic_cache"
+  | "webgpu_local"
+  | "workers_ai";
+
+export interface CitationItem {
+  index: number;
+  chunk_id: string;
+  document_id: string;
+  title: string;
+  folder_name: string;
+  doc_year: number | null;
+  citation_label: string;
+  start_second: number | null;
+  has_r2_media: boolean;
+  drive_web_url: string | null;
+  snippet: string;
+}
+
+export interface ChatMessageItem {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  rigor_mode?: RigorMode | null;
+  engine_used?: EngineUsed | string | null;
+  citations: CitationItem[];
+  created_at?: string;
+}
+
+export interface ConversationSummary {
+  id: string;
+  gem_slug: GemSlug;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GraphNode {
+  id: string;
+  name: string;
+  category: string;
+  summary: string | null;
+}
+
+export interface GraphEdge {
+  source: string;
+  target: string;
+  weight: number;
+}
+
+export interface KnowledgeGraphData {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+}
+
+export interface SourceDocument {
+  id: string;
+  title: string;
+  folder_name: string;
+  doc_year: number | null;
+  authority_weight: number;
+  mime_type: string;
+  has_r2_media: boolean;
+}

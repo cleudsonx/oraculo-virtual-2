@@ -1,0 +1,56 @@
+name: CI & Deploy API (Cloud Run)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/api-orchestrator/**"
+      - "infra/Dockerfile.api"
+      - ".github/workflows/ci-deploy-api.yml"
+  workflow_dispatch:
+
+jobs:
+  test-api:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/api-orchestrator
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --python 3.12 --extra dev
+      - run: uv run pytest -q --tb=short
+
+  deploy-cloud-run:
+    needs: test-api
+    if: github.ref == 'refs/heads/main' && vars.GCP_PROJECT_ID != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Build & Push Docker Image
+        run: |
+          gcloud builds submit apps/api-orchestrator \
+            --config=- <<'EOF'
+          steps:
+            - name: 'gcr.io/cloud-builders/docker'
+              args: ['build', '-f', '../../infra/Dockerfile.api', '-t', 'gcr.io/${{ vars.GCP_PROJECT_ID }}/acervo-vivo-api:${{ github.sha }}', '.']
+          images: ['gcr.io/${{ vars.GCP_PROJECT_ID }}/acervo-vivo-api:${{ github.sha }}']
+          EOF
+      - name: Deploy Cloud Run (1-2 GiB RAM, 2 vCPU, workers=1)
+        run: |
+          gcloud run deploy acervo-vivo-api \
+            --image gcr.io/${{ vars.GCP_PROJECT_ID }}/acervo-vivo-api:${{ github.sha }} \
+            --region ${{ vars.GCP_REGION || 'southamerica-east1' }} \
+            --memory 2Gi \
+            --cpu 2 \
+            --min-instances 0 \
+            --max-instances 5 \
+            --allow-unauthenticated
