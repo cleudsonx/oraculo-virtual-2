@@ -237,3 +237,26 @@ def test_ocr_image_bytes_prioritizes_vision_with_rapidocr_fallback(
         lambda: (lambda _img: ([[None, "Linha fallback RapidOCR", 0.99]], None)),
     )
     assert ingestion_svc._ocr_image_bytes(b"fake-img", settings=None) == "Linha fallback RapidOCR"
+
+
+def test_parallel_pdf_ocr_preserves_page_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    pdf_doc = fitz.open()
+    pdf_doc.new_page()  # Pág. 1: escaneada
+    page2 = pdf_doc.new_page()
+    page2.insert_text((72, 72), "Conteúdo nativo suficientemente longo para dispensar OCR nesta página.")
+    pdf_doc.new_page()  # Pág. 3: escaneada
+    pdf_bytes = pdf_doc.tobytes()
+    pdf_doc.close()
+
+    counter = {"n": 0}
+
+    def fake_parallel_ocr(_img_bytes: bytes, settings=None) -> str:
+        counter["n"] += 1
+        return f"Texto transcrito #{counter['n']}"
+
+    monkeypatch.setattr(ingestion_svc, "_ocr_image_bytes", fake_parallel_ocr)
+
+    segs, used_ocr = extract_text_segments_with_meta("livro_misto.pdf", "application/pdf", pdf_bytes)
+    assert used_ocr is True
+    assert [label for label, _ in segs] == ["Pág. 1 (OCR)", "Pág. 2", "Pág. 3 (OCR)"]
+    assert "Conteúdo nativo" in segs[1][1]

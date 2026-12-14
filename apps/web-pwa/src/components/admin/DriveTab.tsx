@@ -132,6 +132,7 @@ export function DriveTab({ token }: { token: string }) {
   const [expandedCliId, setExpandedCliId] = useState<string | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const uploadTargetFolderRef = useRef<FolderRow | null>(null);
+  const stopSyncRef = useRef(false);
 
   // Filtro documentos e copy feedback
   const [docFolderFilter, setDocFolderFilter] = useState<string>("all");
@@ -270,31 +271,82 @@ export function DriveTab({ token }: { token: string }) {
   const handleSyncFolder = async (folder: FolderRow) => {
     setSyncingFolderId(folder.id);
     setFeedback(null);
+    stopSyncRef.current = false;
+
+    let totalIndexed = 0;
+    let totalOcr = 0;
+    let totalSkipped = 0;
+    let totalErrors = 0;
+    let totalUnsupported = 0;
+    let batch = 0;
+    let lastPending = 0;
+    let haltedAntiLoop = false;
+
     try {
-      const res = await fetch(`${API_BASE}/v1/admin/drive/folders/${folder.id}/sync`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.detail ?? "Falha ao sincronizar pasta.");
+      while (!stopSyncRef.current && batch < 50) {
+        batch += 1;
+        const res = await fetch(`${API_BASE}/v1/admin/drive/folders/${folder.id}/sync`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.detail ?? "Falha ao sincronizar pasta.");
+        }
+
+        const batchIndexed = Number(data.indexed ?? 0);
+        const batchOcr = Number(data.ocr_used ?? 0);
+        const batchSkipped = Number(data.skipped ?? 0);
+        const batchErrors = Number(data.errors ?? 0);
+        const batchUnsupported = Number(data.unsupported ?? 0);
+        const pending = Number(data.pending ?? 0);
+
+        totalIndexed += batchIndexed;
+        totalOcr += batchOcr;
+        totalSkipped += batchSkipped;
+        totalErrors += batchErrors;
+        totalUnsupported = batchUnsupported;
+        lastPending = pending;
+
+        await loadFolders();
+
+        if (pending > 0 && !stopSyncRef.current) {
+          if (batchIndexed === 0 && batchSkipped === 0) {
+            haltedAntiLoop = true;
+            break;
+          }
+          const latestTitle =
+            Array.isArray(data.processed_titles) && data.processed_titles.length > 0
+              ? ` • Último: ${data.processed_titles[data.processed_titles.length - 1]}`
+              : "";
+          setFeedback(
+            `Sincronizando "${folder.name}" (lote ${batch}): ${totalIndexed} indexado(s), ${pending} pendente(s)...${latestTitle}`
+          );
+        } else {
+          break;
+        }
       }
+
       const parts = [
-        `${data.indexed ?? 0} indexado(s)`,
-        ...(data.ocr_used ? [`${data.ocr_used} via OCR`] : []),
-        `${data.skipped ?? 0} sem alterações`,
-        `${data.errors ?? 0} erro(s)`,
-        ...(data.unsupported ? [`${data.unsupported} formato(s) ignorado(s)`] : []),
+        `${totalIndexed} indexado(s)`,
+        ...(totalOcr > 0 ? [`${totalOcr} via OCR`] : []),
+        `${totalSkipped} sem alterações`,
+        `${totalErrors} erro(s)`,
+        ...(totalUnsupported > 0 ? [`${totalUnsupported} formato(s) ignorado(s)`] : []),
       ];
-      const pendingNote =
-        data.pending && data.pending > 0
-          ? ` • ${data.pending} pendente(s) no próximo lote (clique novamente em "Sincronizar Agora").`
-          : ".";
-      setFeedback(`Sync "${folder.name}": ${parts.join(", ")}${pendingNote}`);
-      await loadFolders();
+      const suffix = stopSyncRef.current
+        ? ` • Interrompido pelo usuário (${lastPending} pendente(s)).`
+        : haltedAntiLoop
+          ? ` • Interrompido após falha recorrente no lote (${lastPending} pendente(s)).`
+          : lastPending > 0
+            ? ` • ${lastPending} pendente(s) (limite de lotes por execução atingido).`
+            : ".";
+      setFeedback(`Sync "${folder.name}" (${batch} lote(s)): ${parts.join(", ")}${suffix}`);
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : "Erro ao sincronizar pasta.");
+      const prefix = batch > 1 ? `Após ${totalIndexed} indexado(s): ` : "";
+      setFeedback(`${prefix}${err instanceof Error ? err.message : "Erro ao sincronizar pasta."}`);
     } finally {
+      stopSyncRef.current = false;
       setSyncingFolderId(null);
     }
   };
@@ -788,15 +840,28 @@ export function DriveTab({ token }: { token: string }) {
 
                     <div className="flex flex-wrap items-center gap-1.5">
                       {!f.drive_folder_id.startsWith("local:") && (
-                        <button
-                          type="button"
-                          disabled={isSyncing}
-                          onClick={() => handleSyncFolder(f)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-accent-blue/20 px-2.5 py-1 text-[11px] font-medium text-accent-blue hover:bg-accent-blue/30 disabled:opacity-50"
-                        >
-                          <RefreshCw className={`h-3 w-3 ${isSyncing ? "animate-spin" : ""}`} />
-                          {isSyncing ? "Sincronizando..." : "Sincronizar Agora"}
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            disabled={isSyncing}
+                            onClick={() => handleSyncFolder(f)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-accent-blue/20 px-2.5 py-1 text-[11px] font-medium text-accent-blue hover:bg-accent-blue/30 disabled:opacity-50"
+                          >
+                            <RefreshCw className={`h-3 w-3 ${isSyncing ? "animate-spin" : ""}`} />
+                            {isSyncing ? "Sincronizando..." : "Sincronizar Agora"}
+                          </button>
+                          {isSyncing && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                stopSyncRef.current = true;
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-red-500/30 bg-red-500/10 px-2 py-1 text-[11px] font-medium text-red-300 hover:bg-red-500/20"
+                            >
+                              Parar
+                            </button>
+                          )}
+                        </>
                       )}
 
                       <button

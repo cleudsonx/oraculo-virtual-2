@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from itertools import combinations
 from typing import Any
@@ -222,23 +223,33 @@ def extract_text_segments_with_meta(
     if mime_type == "application/pdf" or lower_name.endswith(".pdf"):
         import fitz
 
-        ocr_pages = 0
+        page_results: dict[int, tuple[str, str]] = {}
+        ocr_tasks: list[tuple[int, bytes, str]] = []
         with fitz.open(stream=data, filetype="pdf") as pdf:
             for idx, page in enumerate(pdf):
                 txt = page.get_text("text").strip()
                 if len(txt) >= 25:
-                    segments.append((f"Pág. {idx + 1}", txt))
-                    continue
-                if ocr_pages < 25:
-                    ocr_pages += 1
-                    png_bytes = page.get_pixmap(dpi=180).tobytes("png")
-                    ocr_txt = _ocr_image_bytes(png_bytes, settings)
+                    page_results[idx] = (f"Pág. {idx + 1}", txt)
+                elif len(ocr_tasks) < 25:
+                    png_bytes = page.get_pixmap(dpi=150).tobytes("png")
+                    ocr_tasks.append((idx, png_bytes, txt))
+                elif txt:
+                    page_results[idx] = (f"Pág. {idx + 1}", txt)
+
+        if ocr_tasks:
+            def _run_ocr_task(task: tuple[int, bytes, str]) -> tuple[int, str, str]:
+                p_idx, p_bytes, fb_txt = task
+                return p_idx, _ocr_image_bytes(p_bytes, settings), fb_txt
+
+            with ThreadPoolExecutor(max_workers=min(4, len(ocr_tasks))) as pool:
+                for p_idx, ocr_txt, fb_txt in pool.map(_run_ocr_task, ocr_tasks):
                     if ocr_txt:
-                        segments.append((f"Pág. {idx + 1} (OCR)", ocr_txt))
+                        page_results[p_idx] = (f"Pág. {p_idx + 1} (OCR)", ocr_txt)
                         used_ocr = True
-                        continue
-                if txt:
-                    segments.append((f"Pág. {idx + 1}", txt))
+                    elif fb_txt:
+                        page_results[p_idx] = (f"Pág. {p_idx + 1}", fb_txt)
+
+        segments = [page_results[i] for i in sorted(page_results)]
         return segments, used_ocr
 
     if mime_type in SUPPORTED_IMAGE_MIMES or lower_name.endswith(SUPPORTED_IMAGE_EXTS):
@@ -530,7 +541,7 @@ def _list_and_download_drive_files_sync(
     resource_key: str | None,
     existing_md5_by_file_id: dict[str, str],
     max_files: int = 200,
-    max_new_files: int = 8,
+    max_batch_weight: int = 4,
 ) -> dict[str, Any]:
     from google.oauth2 import service_account
     from googleapiclient.discovery import build
@@ -627,7 +638,7 @@ def _list_and_download_drive_files_sync(
                 break
 
     payloads: list[dict[str, Any]] = []
-    new_downloaded = 0
+    batch_weight = 0
     pending_count = 0
     for item in discovered:
         fid = item["id"]
@@ -637,7 +648,8 @@ def _list_and_download_drive_files_sync(
             payloads.append({"id": fid, "name": item["name"], "skipped_md5": True})
             continue
 
-        if new_downloaded >= max_new_files:
+        item_weight = 4 if mime == "application/pdf" else 1
+        if batch_weight > 0 and batch_weight + item_weight > max_batch_weight:
             pending_count += 1
             continue
 
@@ -658,7 +670,7 @@ def _list_and_download_drive_files_sync(
         while not done:
             _, done = downloader.next_chunk()
 
-        new_downloaded += 1
+        batch_weight += item_weight
         payloads.append(
             {
                 "id": fid,
@@ -710,6 +722,7 @@ async def sync_drive_folder(
             "errors": 1 if res["status"] == "error" else 0,
             "unsupported": 0,
             "pending": 0,
+            "processed_titles": [],
         }
 
     if folder.drive_folder_id.startswith("local:"):
@@ -723,6 +736,7 @@ async def sync_drive_folder(
             "errors": 0,
             "unsupported": 0,
             "pending": 0,
+            "processed_titles": [],
             "detail": "Pasta local usa upload direto ou ingest_local.py.",
         }
 
@@ -756,6 +770,7 @@ async def sync_drive_folder(
     ocr_used = 0
     skipped = 0
     errors = 0
+    processed_titles: list[str] = []
     for item in items:
         if item.get("skipped_md5"):
             skipped += 1
@@ -771,6 +786,7 @@ async def sync_drive_folder(
             md5_checksum=item.get("md5"),
             settings=settings,
         )
+        processed_titles.append(item["name"])
         if res["status"] == "indexed":
             indexed += 1
             if res.get("used_ocr"):
@@ -793,4 +809,5 @@ async def sync_drive_folder(
         "errors": errors,
         "unsupported": unsupported,
         "pending": pending,
+        "processed_titles": processed_titles,
     }
