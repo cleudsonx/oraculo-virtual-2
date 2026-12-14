@@ -3,8 +3,12 @@ import "./globals.css";
 import { AuthProvider } from "@/hooks/useAuth";
 
 export const metadata: Metadata = {
-  title: "Acervo Vivo IA",
+  title: "Oráculo Virtual — Acervo Vivo IA",
   description: "Inteligência Doutrinária — PWA Custo-Zero",
+  icons: {
+    icon: "/favicon.png",
+    apple: "/icons/icon-192.png",
+  },
 };
 
 export default function RootLayout({

@@ -16,7 +16,6 @@ import {
   Search,
   Shield,
   ShieldAlert,
-  Sparkles,
   Square,
   SquarePen,
 } from "lucide-react";
@@ -87,10 +86,14 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
           {/* Topo: Marca + Recolher */}
           <div className="flex items-center justify-between px-1">
             {!collapsed && (
-              <Link href="/" className="flex items-center gap-2">
-                <Sparkles className="h-5 w-5 text-accent-blue" />
+              <Link href="/" className="flex items-center gap-2.5">
+                <img
+                  src="/icons/brand-dark.png"
+                  alt="Oráculo Virtual"
+                  className="h-7 w-7 rounded-full object-contain ring-1 ring-amber-400/35"
+                />
                 <span className="text-sm font-semibold tracking-tight text-white">
-                  Acervo Vivo
+                  Oráculo Virtual
                 </span>
               </Link>
             )}

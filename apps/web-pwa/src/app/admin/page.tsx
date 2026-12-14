@@ -11,7 +11,6 @@ import {
   FolderSync,
   Palette,
   RefreshCw,
-  ShieldAlert,
   ShieldCheck,
   Users,
 } from "lucide-react";
@@ -151,10 +150,12 @@ export default function AdminPage() {
             <ArrowLeft className="h-3.5 w-3.5" />
             Voltar ao Chat
           </Link>
-          <div className="flex items-center gap-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-accent-blue/15 text-accent-blue">
-              <ShieldAlert className="h-4 w-4" />
-            </div>
+          <div className="flex items-center gap-2.5">
+            <img
+              src="/icons/brand-dark.png"
+              alt="Oráculo Virtual"
+              className="h-8 w-8 rounded-full object-contain ring-1 ring-amber-400/35"
+            />
             <div>
               <h1 className="text-base font-semibold text-white sm:text-lg">Painel Administrativo</h1>
               <p className="text-[11px] text-gray-400">Operação do acervo, ACL e motores IA</p>
