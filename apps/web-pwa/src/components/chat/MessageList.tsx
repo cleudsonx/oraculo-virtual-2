@@ -33,6 +33,7 @@ const SUGGESTED_CHIPS = [
 
 export function MessageList({
   userName,
+  theme = "dark",
   messages,
   streaming,
   onSuggestPrompt,
@@ -41,6 +42,7 @@ export function MessageList({
   onFlagMessage,
 }: {
   userName?: string;
+  theme?: "dark" | "light";
   messages: ChatMessageItem[];
   streaming: boolean;
   onSuggestPrompt: (prompt: string) => void;
@@ -49,6 +51,7 @@ export function MessageList({
   onFlagMessage: (messageId: string) => void;
 }) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const isLight = theme === "light";
 
   const handleCopy = async (id: string, text: string) => {
     await navigator.clipboard.writeText(text);
@@ -59,15 +62,20 @@ export function MessageList({
   if (messages.length === 0) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center px-4">
-        <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-1 text-[11px] text-gray-300">
-          <Sparkles className="h-3.5 w-3.5 text-accent-blue" />
-          <span>Acervo Vivo IA • Modo Canônico &amp; NotebookLM Studio</span>
-        </div>
-
-        <h1 className="bg-gradient-to-r from-white via-blue-100 to-purple-200 bg-clip-text text-center text-3xl font-semibold tracking-tight text-transparent sm:text-4xl">
+        <h1
+          className={`bg-clip-text text-center text-3xl font-semibold tracking-tight text-transparent sm:text-4xl ${
+            isLight
+              ? "bg-gradient-to-r from-slate-900 via-[#2563eb] to-indigo-600"
+              : "bg-gradient-to-r from-white via-blue-100 to-purple-200"
+          }`}
+        >
           Olá{userName ? `, ${userName.split(" ")[0]}` : ""}
         </h1>
-        <p className="mt-2 max-w-xl text-center text-sm text-gray-400">
+        <p
+          className={`mt-2 max-w-xl text-center text-sm ${
+            isLight ? "text-slate-500" : "text-gray-400"
+          }`}
+        >
           Explore seu acervo doutrinário com zero alucinação ou gere guias e roteiros no Estúdio.
         </p>
 
@@ -77,7 +85,11 @@ export function MessageList({
               key={chip.label}
               type="button"
               onClick={() => onSuggestPrompt(chip.prompt)}
-              className="rounded-full border border-white/10 bg-white/[0.04] px-3.5 py-1.5 text-xs text-gray-200 transition hover:border-accent-blue/50 hover:bg-white/10"
+              className={`rounded-full border px-3.5 py-1.5 text-xs transition ${
+                isLight
+                  ? "border-slate-200 bg-white text-slate-700 shadow-xs hover:border-[#2563eb]/50 hover:bg-slate-50"
+                  : "border-white/10 bg-white/[0.04] text-gray-200 hover:border-accent-blue/50 hover:bg-white/10"
+              }`}
             >
               {chip.label}
             </button>
@@ -88,23 +100,39 @@ export function MessageList({
   }
 
   return (
-    <div className="mx-auto w-full max-w-3xl flex-1 space-y-6 overflow-y-auto px-2 py-6">
+    <div className="mx-auto w-full max-w-3xl flex-1 space-y-6 overflow-y-auto px-2 py-6 no-scrollbar">
       {messages.map((msg) => (
         <div
           key={msg.id}
           className={`flex flex-col ${msg.role === "user" ? "items-end" : "items-start"}`}
         >
           {msg.role === "user" ? (
-            <div className="max-w-xl rounded-3xl rounded-br-md bg-[#23262f] px-4 py-2.5 text-sm text-white">
+            <div
+              className={`max-w-xl rounded-3xl rounded-br-md px-4 py-2.5 text-sm ${
+                isLight
+                  ? "bg-[#2563eb] text-white shadow-sm"
+                  : "bg-[#23262f] text-white"
+              }`}
+            >
               {msg.content}
             </div>
           ) : (
-            <div className="w-full space-y-3 text-sm leading-relaxed text-gray-200">
+            <div
+              className={`w-full space-y-3 text-sm leading-relaxed ${
+                isLight ? "text-slate-800" : "text-gray-200"
+              }`}
+            >
               <div className="flex items-center gap-2 text-xs font-medium text-accent-blue">
                 <Sparkles className="h-4 w-4" />
-                <span>Acervo Vivo</span>
+                <span>Oráculo Virtual</span>
                 {msg.engine_used && (
-                  <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-gray-300">
+                  <span
+                    className={`rounded-full border px-2 py-0.5 text-[10px] ${
+                      isLight
+                        ? "border-slate-200 bg-slate-100 text-slate-600"
+                        : "border-white/10 bg-white/5 text-gray-300"
+                    }`}
+                  >
                     {ENGINE_LABELS[msg.engine_used] ?? msg.engine_used}
                   </span>
                 )}
@@ -123,14 +151,22 @@ export function MessageList({
               )}
 
               {msg.content && (
-                <div className="flex flex-wrap items-center gap-2 pl-6 text-[11px] text-gray-400">
+                <div
+                  className={`flex flex-wrap items-center gap-2 pl-6 text-[11px] ${
+                    isLight ? "text-slate-500" : "text-gray-400"
+                  }`}
+                >
                   <button
                     type="button"
                     onClick={() => handleCopy(msg.id, msg.content)}
-                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 hover:bg-white/5 hover:text-gray-200"
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 ${
+                      isLight
+                        ? "hover:bg-slate-100 hover:text-slate-800"
+                        : "hover:bg-white/5 hover:text-gray-200"
+                    }`}
                   >
                     {copiedId === msg.id ? (
-                      <Check className="h-3 w-3 text-emerald-400" />
+                      <Check className="h-3 w-3 text-emerald-500" />
                     ) : (
                       <Copy className="h-3 w-3" />
                     )}
@@ -139,7 +175,11 @@ export function MessageList({
                   <button
                     type="button"
                     onClick={() => onOpenStudio(msg.content)}
-                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 hover:bg-white/5 hover:text-gray-200"
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 ${
+                      isLight
+                        ? "hover:bg-slate-100 hover:text-slate-800"
+                        : "hover:bg-white/5 hover:text-gray-200"
+                    }`}
                   >
                     <PanelRightOpen className="h-3 w-3 text-accent-purple" />
                     Abrir no Studio
@@ -148,7 +188,7 @@ export function MessageList({
                     <button
                       type="button"
                       onClick={() => onFlagMessage(msg.id)}
-                      className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 hover:bg-red-500/10 hover:text-red-300"
+                      className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 hover:bg-red-500/10 hover:text-red-500"
                     >
                       <Flag className="h-3 w-3" />
                       Sinalizar imprecisão

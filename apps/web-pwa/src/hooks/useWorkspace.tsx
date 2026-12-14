@@ -10,8 +10,11 @@ interface WorkspaceContextValue {
   sources: SourceDocument[];
   selectedSourceIds: string[];
   toggleSource: (id: string) => void;
+  toggleSourcesBatch: (ids: string[]) => void;
   selectAllSources: () => void;
   clearSources: () => void;
+  theme: "dark" | "light";
+  toggleTheme: () => void;
   conversations: ConversationSummary[];
   selectedConversationId: string | null;
   selectConversation: (id: string | null) => void;
@@ -35,6 +38,28 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [newChatCounter, setNewChatCounter] = useState(0);
   const [studioOpen, setStudioOpen] = useState(false);
   const [studioTab, setStudioTab] = useState<StudioTab>("studio");
+  const [theme, setTheme] = useState<"dark" | "light">("dark");
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const saved = window.localStorage.getItem("oraculo_theme");
+    const initial: "dark" | "light" = saved === "light" ? "light" : "dark";
+    setTheme(initial);
+    document.documentElement.classList.toggle("dark", initial === "dark");
+    document.documentElement.classList.toggle("light", initial === "light");
+  }, []);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next: "dark" | "light" = prev === "dark" ? "light" : "dark";
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem("oraculo_theme", next);
+        document.documentElement.classList.toggle("dark", next === "dark");
+        document.documentElement.classList.toggle("light", next === "light");
+      }
+      return next;
+    });
+  }, []);
 
   const refreshSidebarData = useCallback(() => {
     if (!token) return;
@@ -50,6 +75,20 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     setSelectedSourceIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
+  }, []);
+
+  const toggleSourcesBatch = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    setSelectedSourceIds((prev) => {
+      const allSelected = ids.every((id) => prev.includes(id));
+      if (allSelected) {
+        const drop = new Set(ids);
+        return prev.filter((id) => !drop.has(id));
+      }
+      const next = new Set(prev);
+      for (const id of ids) next.add(id);
+      return Array.from(next);
+    });
   }, []);
 
   const selectAllSources = useCallback(() => {
@@ -75,8 +114,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         sources,
         selectedSourceIds,
         toggleSource,
+        toggleSourcesBatch,
         selectAllSources,
         clearSources,
+        theme,
+        toggleTheme,
         conversations,
         selectedConversationId,
         selectConversation,

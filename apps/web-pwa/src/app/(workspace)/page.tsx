@@ -72,8 +72,16 @@ export default function WorkspaceHomePage() {
     }
   };
 
+  const isLight = ws.theme === "light";
+
   return (
-    <div className="relative flex h-screen bg-[radial-gradient(ellipse_at_top,_rgba(44,68,140,0.22)_0%,_#0d0f14_65%)]">
+    <div
+      className={`relative flex h-screen ${
+        isLight
+          ? "bg-[radial-gradient(ellipse_at_top,_rgba(59,130,246,0.10)_0%,_#f8fafd_65%)]"
+          : "bg-[radial-gradient(ellipse_at_top,_rgba(44,68,140,0.22)_0%,_#0d0f14_65%)]"
+      }`}
+    >
       {/* Centro 100% limpo estilo Gemini 4 (sem barras competindo no topo) */}
       <section className="flex min-w-0 flex-1 flex-col">
         {chat.error && (
@@ -90,6 +98,7 @@ export default function WorkspaceHomePage() {
 
         <MessageList
           userName={profile?.full_name ?? undefined}
+          theme={ws.theme}
           messages={chat.messages}
           streaming={chat.streaming}
           onSuggestPrompt={sendQuery}
@@ -108,6 +117,7 @@ export default function WorkspaceHomePage() {
 
         <div className="px-4 pb-6 pt-2">
           <Composer
+            theme={ws.theme}
             gemSlug={gemSlug}
             onGemChange={setGemSlug}
             rigorMode={rigorMode}

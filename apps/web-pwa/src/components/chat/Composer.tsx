@@ -5,6 +5,7 @@ import { ArrowUp, Cpu, Plus, ShieldCheck, Sparkles } from "lucide-react";
 import type { GemSlug, RigorMode } from "@/lib/types";
 
 export function Composer({
+  theme = "dark",
   gemSlug,
   onGemChange,
   rigorMode,
@@ -20,6 +21,7 @@ export function Composer({
   onSend,
   disabled,
 }: {
+  theme?: "dark" | "light";
   gemSlug: GemSlug;
   onGemChange: (slug: GemSlug) => void;
   rigorMode: RigorMode;
@@ -36,6 +38,7 @@ export function Composer({
   disabled?: boolean;
 }) {
   const [text, setText] = useState("");
+  const isLight = theme === "light";
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -47,13 +50,21 @@ export function Composer({
   return (
     <form
       onSubmit={handleSubmit}
-      className="mx-auto w-full max-w-3xl rounded-[26px] border border-white/15 bg-[#1b1c20]/95 px-4 py-2.5 shadow-2xl backdrop-blur"
+      className={`mx-auto w-full max-w-3xl rounded-[26px] border px-4 py-2.5 shadow-2xl backdrop-blur ${
+        isLight
+          ? "border-slate-200 bg-white/95 shadow-[0_8px_30px_rgba(15,23,42,0.08)]"
+          : "border-white/15 bg-[#1b1c20]/95"
+      }`}
     >
       <div className="flex items-end gap-2">
         <button
           type="button"
           onClick={onToggleSources}
-          className="mb-1 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-gray-300 transition hover:bg-white/10 hover:text-white"
+          className={`mb-1 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition ${
+            isLight
+              ? "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              : "text-gray-300 hover:bg-white/10 hover:text-white"
+          }`}
           title={
             selectedSourcesCount > 0
               ? `Fontes filtradas (${selectedSourcesCount}/${totalSourcesCount})`
@@ -73,8 +84,10 @@ export function Composer({
               handleSubmit(e);
             }
           }}
-          placeholder="Peça ao Acervo Vivo"
-          className="max-h-36 min-h-[36px] flex-1 resize-none bg-transparent py-1.5 text-sm text-white placeholder-gray-400 focus:outline-none"
+          placeholder="Peça ao Oráculo Virtual"
+          className={`max-h-36 min-h-[36px] flex-1 resize-none bg-transparent py-1.5 text-sm focus:outline-none ${
+            isLight ? "text-slate-900 placeholder-slate-400" : "text-white placeholder-gray-400"
+          }`}
         />
 
         <div className="mb-0.5 flex shrink-0 items-center gap-1.5">
@@ -100,7 +113,9 @@ export function Composer({
           <button
             type="submit"
             disabled={disabled || !text.trim()}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-white text-[#0d0f14] transition hover:opacity-90 disabled:opacity-30"
+            className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition hover:opacity-90 disabled:opacity-30 ${
+              isLight ? "bg-slate-900 text-white" : "bg-white text-[#0d0f14]"
+            }`}
             title="Enviar"
           >
             <ArrowUp className="h-4 w-4" />
@@ -108,32 +123,38 @@ export function Composer({
         </div>
       </div>
 
-      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-white/5 pt-1.5 text-[11px] text-gray-400">
+      <div
+        className={`mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t pt-1.5 text-[11px] ${
+          isLight ? "border-slate-100 text-slate-500" : "border-white/5 text-gray-400"
+        }`}
+      >
         <div className="flex flex-wrap items-center gap-2">
           <select
             value={gemSlug}
             onChange={(e) => onGemChange(e.target.value as GemSlug)}
-            className="bg-transparent text-[11px] text-gray-400 hover:text-gray-200 focus:outline-none"
+            className={`bg-transparent text-[11px] focus:outline-none ${
+              isLight ? "text-slate-600 hover:text-slate-900" : "text-gray-400 hover:text-gray-200"
+            }`}
           >
-            <option value="oraculo_literal" className="bg-[#1b1c20]">
+            <option value="oraculo_literal" className={isLight ? "bg-white text-slate-900" : "bg-[#1b1c20]"}>
               Oráculo Literal
             </option>
-            <option value="tutor_estudo" className="bg-[#1b1c20]">
+            <option value="tutor_estudo" className={isLight ? "bg-white text-slate-900" : "bg-[#1b1c20]"}>
               Tutor de Estudo
             </option>
-            <option value="comparador_versoes" className="bg-[#1b1c20]">
+            <option value="comparador_versoes" className={isLight ? "bg-white text-slate-900" : "bg-[#1b1c20]"}>
               Comparador de Versões
             </option>
-            <option value="estruturador_roteiros" className="bg-[#1b1c20]">
+            <option value="estruturador_roteiros" className={isLight ? "bg-white text-slate-900" : "bg-[#1b1c20]"}>
               Estruturador de Roteiros
             </option>
           </select>
 
-          <span className="text-gray-600">•</span>
+          <span className={isLight ? "text-slate-300" : "text-gray-600"}>•</span>
           <button
             type="button"
             onClick={onToggleSources}
-            className="hover:text-gray-200"
+            className={isLight ? "hover:text-slate-900" : "hover:text-gray-200"}
           >
             {selectedSourcesCount > 0
               ? `${selectedSourcesCount} de ${totalSourcesCount} fontes`
