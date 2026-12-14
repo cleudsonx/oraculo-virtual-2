@@ -51,11 +51,14 @@ export default function LoginPage() {
 
   const isLight = theme === "light";
   const needsLgpd = Boolean(profile && !profile.lgpd_accepted_at);
-  const brandName = branding?.white_label.app_name?.trim() || "Oráculo Virtual";
+  const rawAppName = branding?.white_label.app_name?.trim();
+  const brandName =
+    !rawAppName || rawAppName === "Acervo Vivo IA" ? "Oráculo Virtual" : rawAppName;
   const lgpdText =
     branding?.white_label.lgpd_notice ??
     "Ao acessar este acervo, você concorda em respeitar os níveis de confidencialidade das pastas autorizadas ao seu perfil e não redistribuir materiais restritos.";
   const logoSrc = isLight ? "/icons/brand-light.png" : "/icons/brand-dark.png";
+  const heroSrc = isLight ? "/icons/brand-hero-light.png" : "/icons/brand-hero-dark.png";
 
   return (
     <main
@@ -78,8 +81,8 @@ export default function LoginPage() {
         <div className="flex items-center gap-2.5">
           <img
             src={logoSrc}
-            alt="Seta Branca"
-            className="h-9 w-9 rounded-full object-contain shadow-sm ring-1 ring-amber-400/35"
+            alt="Oráculo Virtual"
+            className="h-9 w-9 rounded-full object-contain"
           />
           <span className="text-sm font-semibold tracking-tight sm:text-base">{brandName}</span>
         </div>
@@ -101,27 +104,12 @@ export default function LoginPage() {
 
       {/* Hero central */}
       <section className="relative z-10 mx-auto flex w-full max-w-3xl flex-1 flex-col items-center justify-center px-5 py-8 text-center">
-        <div className="mb-5">
+        <div className="mb-6">
           <img
-            src={logoSrc}
+            src={heroSrc}
             alt="Símbolo Seta Branca"
-            className={`h-16 w-16 rounded-full object-contain sm:h-20 sm:w-20 ${
-              isLight
-                ? "shadow-[0_10px_30px_rgba(217,170,70,0.22)] ring-2 ring-amber-300/60"
-                : "shadow-[0_10px_30px_rgba(245,196,81,0.18)] ring-2 ring-amber-400/40"
-            }`}
+            className="h-[72px] w-[72px] object-contain sm:h-[90px] sm:w-[90px]"
           />
-        </div>
-
-        <div
-          className={`mb-6 inline-flex items-center gap-2 rounded-full border px-4 py-1.5 text-xs font-medium shadow-sm ${
-            isLight
-              ? "border-slate-200/80 bg-white text-[#2563eb]"
-              : "border-white/10 bg-white/5 text-blue-300"
-          }`}
-        >
-          <span className="h-1.5 w-1.5 rounded-full bg-[#2563eb]" />
-          Memória institucional viva conectada ao seu Drive
         </div>
 
         <h1 className="text-4xl font-semibold tracking-tight leading-[1.12] sm:text-5xl md:text-[54px]">

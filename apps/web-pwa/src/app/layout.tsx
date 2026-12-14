@@ -3,7 +3,7 @@ import "./globals.css";
 import { AuthProvider } from "@/hooks/useAuth";
 
 export const metadata: Metadata = {
-  title: "Oráculo Virtual — Acervo Vivo IA",
+  title: "Oráculo Virtual",
   description: "Inteligência Doutrinária — PWA Custo-Zero",
   icons: {
     icon: "/favicon.png",
