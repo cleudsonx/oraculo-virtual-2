@@ -356,3 +356,37 @@ async def test_auto_graph_concept_extraction_without_glossary(db_session: AsyncS
     edges = (await db_session.execute(select(GraphEdge))).scalars().all()
     assert len(links) >= 2
     assert len(edges) >= 1
+
+
+def test_build_locked_system_prompt_enforces_strict_grounding_and_budget() -> None:
+    from uuid import uuid4
+    from app.rag.retriever import RetrievedChunk
+    from app.rag.synthesizer import MAX_TOTAL_CONTEXT_CHARS, build_locked_system_prompt
+
+    chunks = [
+        RetrievedChunk(
+            chunk_id=uuid4(),
+            document_id=uuid4(),
+            title=f"Doc {i}",
+            folder_name="Acervo",
+            doc_year=2024,
+            authority_weight=3,
+            mime_type="text/plain",
+            drive_web_url=None,
+            has_r2_media=False,
+            snippet=f"Trecho curto {i}",
+            parent_content=("Palavra " * 500).strip(),
+            citation_label=f"Pág. {i}",
+            start_second=None,
+            rrf_score=0.9,
+            cosine_sim=0.9,
+        )
+        for i in range(1, 8)
+    ]
+
+    sys_prompt, ctx = build_locked_system_prompt("oraculo_literal", chunks)
+    assert "PROIBIÇÃO ABSOLUTA DE CONHECIMENTO EXTERNO" in sys_prompt
+    assert "Não encontrei informações suficientes" in sys_prompt
+    assert len(ctx) <= MAX_TOTAL_CONTEXT_CHARS
+    assert "[1] Doc 1" in ctx
+    assert "[7]" not in ctx

@@ -23,7 +23,7 @@ class Settings(BaseSettings):
 
     CLOUDFLARE_ACCOUNT_ID: str = ""
     CLOUDFLARE_WORKERS_AI_TOKEN: str = ""
-    WORKERS_AI_MODEL: str = "@cf/meta/llama-3.1-8b-instruct-fast"
+    WORKERS_AI_MODEL: str = "@cf/google/gemma-4-26b-a4b-it"
 
     GOOGLE_DRIVE_CREDENTIALS_JSON_B64: str = ""
     GOOGLE_DRIVE_WEBHOOK_SECRET: str = ""
