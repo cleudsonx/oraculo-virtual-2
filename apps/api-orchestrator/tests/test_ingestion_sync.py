@@ -128,7 +128,7 @@ async def test_image_upload_ocr_and_pdf_fallback(
     # 1. Mock OCR para imagem JPEG
     ocr_calls: list[bytes] = []
 
-    def fake_ocr(img_bytes: bytes) -> str:
+    def fake_ocr(img_bytes: bytes, settings=None) -> str:
         ocr_calls.append(img_bytes)
         return "Carta Aberta número 002 - Estudo doutrinário digitalizado."
 
@@ -207,3 +207,33 @@ async def test_sync_drive_folder_permission_error_returns_403(
     resp = await client.post(f"/v1/admin/drive/folders/{folder_uuid}/sync", headers=admin_headers)
     assert resp.status_code == 403
     assert "oraculo-drive-sync@acervo-vivo-ia.iam.gserviceaccount.com" in resp.json()["detail"]
+
+
+def test_document_chunk_omits_generated_fts_vector_column() -> None:
+    assert "fts_vector" not in DocumentChunk.__table__.columns
+
+
+def test_ocr_image_bytes_prioritizes_vision_with_rapidocr_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. Quando Vision API retorna texto, não aciona RapidOCR local
+    monkeypatch.setattr(
+        ingestion_svc,
+        "_vision_ocr_cloudflare",
+        lambda img_bytes, settings: "Transcrição fiel via Gemma 4 Vision",
+    )
+
+    def fail_engine():
+        raise AssertionError("RapidOCR não deve ser chamado quando Vision retorna texto")
+
+    monkeypatch.setattr(ingestion_svc, "_get_ocr_engine", fail_engine)
+    assert ingestion_svc._ocr_image_bytes(b"fake-img", settings=None) == "Transcrição fiel via Gemma 4 Vision"
+
+    # 2. Quando Vision retorna vazio, cai no fallback RapidOCR local
+    monkeypatch.setattr(ingestion_svc, "_vision_ocr_cloudflare", lambda img_bytes, settings: "")
+    monkeypatch.setattr(
+        ingestion_svc,
+        "_get_ocr_engine",
+        lambda: (lambda _img: ([[None, "Linha fallback RapidOCR", 0.99]], None)),
+    )
+    assert ingestion_svc._ocr_image_bytes(b"fake-img", settings=None) == "Linha fallback RapidOCR"

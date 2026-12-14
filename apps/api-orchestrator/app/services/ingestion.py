@@ -68,13 +68,104 @@ def _get_ocr_engine() -> Any:
     return _OCR_ENGINE
 
 
-def _ocr_image_bytes(image_bytes: bytes) -> str:
-    """Executa OCR em imagem em memória e retorna linhas concatenadas."""
+def _resize_image_for_vision(
+    image_bytes: bytes,
+    max_size: tuple[int, int] = (1500, 2000),
+) -> bytes:
+    """Redimensiona scans de alta resolução para OCR rápido e seguro em memória."""
+    try:
+        from PIL import Image
+
+        Image.MAX_IMAGE_PIXELS = None
+        with Image.open(io.BytesIO(image_bytes)) as img:
+            rgb = img.convert("RGB")
+            rgb.thumbnail(max_size, Image.Resampling.LANCZOS)
+            out = io.BytesIO()
+            rgb.save(out, format="JPEG", quality=88)
+            return out.getvalue()
+    except Exception:
+        return image_bytes
+
+
+def _vision_ocr_cloudflare(image_bytes: bytes, settings: Settings | None) -> str:
+    """Transcreve manuscritos, diagramas e scans via Cloudflare Workers AI Vision."""
+    if (
+        settings is None
+        or settings.ENV == "test"
+        or not settings.CLOUDFLARE_ACCOUNT_ID
+        or not settings.CLOUDFLARE_WORKERS_AI_TOKEN
+        or not image_bytes
+    ):
+        return ""
+
+    import httpx
+
+    resized = _resize_image_for_vision(image_bytes)
+    b64 = base64.b64encode(resized).decode("ascii")
+    prompt = (
+        "Transcreva fielmente todo o texto em português contido nesta imagem "
+        "(seja manuscrito cursivo, datilografado, impresso ou diagrama), "
+        "preservando parágrafos e nomes próprios, sem adicionar comentários ou introduções."
+    )
+    headers = {"Authorization": f"Bearer {settings.CLOUDFLARE_WORKERS_AI_TOKEN}"}
+    candidates: list[tuple[str, dict[str, Any]]] = [
+        ("@cf/google/gemma-4-26b-a4b-it", {"chat_template_kwargs": {"enable_thinking": False}}),
+        ("@cf/mistralai/mistral-small-3.1-24b-instruct", {}),
+    ]
+
+    for model, extra in candidates:
+        url = (
+            f"https://api.cloudflare.com/client/v4/accounts/"
+            f"{settings.CLOUDFLARE_ACCOUNT_ID}/ai/run/{model}"
+        )
+        payload: dict[str, Any] = {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                    ],
+                }
+            ],
+            "max_tokens": 1200,
+            "temperature": 0.0,
+            **extra,
+        }
+        try:
+            resp = httpx.post(url, headers=headers, json=payload, timeout=35.0)
+            if resp.status_code != 200:
+                continue
+            result = resp.json().get("result") or {}
+            choices = result.get("choices") or []
+            if choices:
+                content = (choices[0].get("message") or {}).get("content") or ""
+                if str(content).strip():
+                    return str(content).strip()
+            text_resp = result.get("response") or ""
+            if str(text_resp).strip():
+                return str(text_resp).strip()
+        except Exception:
+            continue
+
+    return ""
+
+
+def _ocr_image_bytes(image_bytes: bytes, settings: Settings | None = None) -> str:
+    """Executa OCR multimodal (Workers AI Vision com fallback local RapidOCR)."""
+    if not image_bytes:
+        return ""
+
+    vision_txt = _vision_ocr_cloudflare(image_bytes, settings)
+    if vision_txt:
+        return vision_txt
+
     engine = _get_ocr_engine()
-    if engine is None or not image_bytes:
+    if engine is None:
         return ""
     try:
-        result, _ = engine(image_bytes)
+        resized = _resize_image_for_vision(image_bytes)
+        result, _ = engine(resized)
     except Exception:
         return ""
     if not result:
@@ -118,7 +209,10 @@ def _split_words(text: str, max_words: int) -> list[str]:
 
 
 def extract_text_segments_with_meta(
-    filename: str, mime_type: str, data: bytes
+    filename: str,
+    mime_type: str,
+    data: bytes,
+    settings: Settings | None = None,
 ) -> tuple[list[tuple[str, str]], bool]:
     """Extrai segmentos `(citation_label, text)` com fallback OCR e indica `used_ocr`."""
     lower_name = filename.casefold()
@@ -138,7 +232,7 @@ def extract_text_segments_with_meta(
                 if ocr_pages < 25:
                     ocr_pages += 1
                     png_bytes = page.get_pixmap(dpi=180).tobytes("png")
-                    ocr_txt = _ocr_image_bytes(png_bytes)
+                    ocr_txt = _ocr_image_bytes(png_bytes, settings)
                     if ocr_txt:
                         segments.append((f"Pág. {idx + 1} (OCR)", ocr_txt))
                         used_ocr = True
@@ -148,7 +242,7 @@ def extract_text_segments_with_meta(
         return segments, used_ocr
 
     if mime_type in SUPPORTED_IMAGE_MIMES or lower_name.endswith(SUPPORTED_IMAGE_EXTS):
-        ocr_txt = _ocr_image_bytes(data)
+        ocr_txt = _ocr_image_bytes(data, settings)
         if ocr_txt:
             segments.append(("Imagem (OCR)", ocr_txt))
             used_ocr = True
@@ -176,9 +270,14 @@ def extract_text_segments_with_meta(
     return segments, used_ocr
 
 
-def extract_text_segments(filename: str, mime_type: str, data: bytes) -> list[tuple[str, str]]:
+def extract_text_segments(
+    filename: str,
+    mime_type: str,
+    data: bytes,
+    settings: Settings | None = None,
+) -> list[tuple[str, str]]:
     """Extrai segmentos `(citation_label, text)` de PDF, imagem (OCR), DOCX, MD ou TXT."""
-    segments, _ = extract_text_segments_with_meta(filename, mime_type, data)
+    segments, _ = extract_text_segments_with_meta(filename, mime_type, data, settings)
     return segments
 
 
@@ -311,7 +410,7 @@ async def ingest_bytes_into_folder(
         return {"status": "skipped", "document_id": str(doc.id), "title": title, "used_ocr": False}
 
     segments, used_ocr = await asyncio.to_thread(
-        extract_text_segments_with_meta, title, mime_type, data
+        extract_text_segments_with_meta, title, mime_type, data, settings
     )
     if not segments:
         if doc is None:
@@ -431,7 +530,7 @@ def _list_and_download_drive_files_sync(
     resource_key: str | None,
     existing_md5_by_file_id: dict[str, str],
     max_files: int = 200,
-    max_new_files: int = 12,
+    max_new_files: int = 8,
 ) -> dict[str, Any]:
     from google.oauth2 import service_account
     from googleapiclient.discovery import build

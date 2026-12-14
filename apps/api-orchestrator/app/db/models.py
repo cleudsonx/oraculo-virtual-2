@@ -16,7 +16,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import JSON
 
@@ -143,7 +143,7 @@ class DocumentChunk(Base):
     citation_label: Mapped[str] = mapped_column(Text, nullable=False)
     start_second: Mapped[int | None] = mapped_column(Integer, nullable=True)
     embedding: Mapped[Any] = mapped_column(Vector(384), nullable=False)
-    fts_vector: Mapped[Any | None] = mapped_column(TSVECTOR, nullable=True)
+    # fts_vector é coluna GENERATED ALWAYS STORED no PostgreSQL, consultada via _HYBRID_SQL
 
 
 class SemanticCache(Base):

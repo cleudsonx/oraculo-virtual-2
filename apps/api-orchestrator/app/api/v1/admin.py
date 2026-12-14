@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 from datetime import datetime, timezone
 from typing import Any, Literal
 from uuid import UUID
@@ -41,6 +42,7 @@ from app.services.ingestion import (
 )
 
 router = APIRouter(prefix="/v1/admin", tags=["admin"])
+logger = logging.getLogger(__name__)
 
 
 def _log_admin_action(
@@ -296,7 +298,11 @@ async def list_drive_folders(
     ).scalars().all()
 
     count_rows = (
-        await db.execute(select(Document.folder_id, func.count(Document.id)).group_by(Document.folder_id))
+        await db.execute(
+            select(Document.folder_id, func.count(Document.id))
+            .where(Document.ingestion_status == "indexed")
+            .group_by(Document.folder_id)
+        )
     ).all()
     doc_counts = {fid: int(cnt) for fid, cnt in count_rows}
 
@@ -502,9 +508,10 @@ async def sync_single_drive_folder(
             detail=str(exc),
         ) from exc
     except Exception as exc:
+        logger.exception("Erro ao sincronizar pasta %s", folder.id)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Falha ao sincronizar pasta no Google Drive: {exc}",
+            detail=f"Falha ao sincronizar pasta no Google Drive ({type(exc).__name__}). Verifique os logs do servidor.",
         ) from exc
 
     _log_admin_action(db, auth, "drive_folder_synced", str(folder.id), result)
