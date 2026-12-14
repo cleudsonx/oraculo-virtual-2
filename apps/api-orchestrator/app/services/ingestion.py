@@ -747,12 +747,12 @@ async def sync_drive_folder(
     effective_rk = folder.resource_key or extracted_rk
 
     existing_docs = (
-        await db.execute(select(Document).where(Document.folder_id == folder.id))
+        await db.execute(select(Document).where(Document.ingestion_status == "indexed"))
     ).scalars().all()
     md5_map = {
         d.drive_file_id: str(d.metadata_.get("md5_checksum"))
         for d in existing_docs
-        if d.ingestion_status == "indexed" and d.metadata_ and d.metadata_.get("md5_checksum")
+        if d.metadata_ and d.metadata_.get("md5_checksum")
     }
 
     scan_result = await asyncio.to_thread(

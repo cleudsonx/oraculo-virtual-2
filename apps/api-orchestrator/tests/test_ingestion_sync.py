@@ -260,3 +260,60 @@ def test_parallel_pdf_ocr_preserves_page_order(monkeypatch: pytest.MonkeyPatch) 
     assert used_ocr is True
     assert [label for label, _ in segs] == ["Pág. 1 (OCR)", "Pág. 2", "Pág. 3 (OCR)"]
     assert "Conteúdo nativo" in segs[1][1]
+
+
+@pytest.mark.asyncio
+async def test_sync_drive_folder_global_md5_dedup_across_nested_folders(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sub_folder = DriveFolder(
+        drive_folder_id="sub-123",
+        name="Cartas Abertas",
+        min_access_level=10,
+        authority_weight=3,
+    )
+    parent_folder = DriveFolder(
+        drive_folder_id="parent-123",
+        name="Acervo do Jaguar",
+        min_access_level=100,
+        authority_weight=3,
+    )
+    db_session.add_all([sub_folder, parent_folder])
+    await db_session.commit()
+
+    # Documento já indexado em outra pasta com md5_checksum conhecido
+    await ingestion_svc.ingest_bytes_into_folder(
+        db=db_session,
+        folder=sub_folder,
+        drive_file_id="drive-file-shared-1",
+        title="carta_shared.txt",
+        mime_type="text/plain",
+        data=b"Conteudo compartilhado da subpasta",
+        md5_checksum="abc123md5",
+        settings=get_settings(),
+    )
+
+    captured_md5_maps: list[dict[str, str]] = []
+
+    def fake_list_sync(creds_b64, clean_id, rk, md5_map, *args, **kwargs):
+        captured_md5_maps.append(dict(md5_map))
+        return {
+            "items": [{"id": "drive-file-shared-1", "name": "carta_shared.txt", "skipped_md5": True}],
+            "unsupported": 0,
+            "pending": 0,
+        }
+
+    monkeypatch.setattr(ingestion_svc, "_list_and_download_drive_files_sync", fake_list_sync)
+    prod_like_settings = get_settings().model_copy(
+        update={"ENV": "production", "GOOGLE_DRIVE_CREDENTIALS_JSON_B64": "ZHVtbXk="}
+    )
+
+    res = await ingestion_svc.sync_drive_folder(
+        db=db_session,
+        folder=parent_folder,
+        settings=prod_like_settings,
+    )
+    assert len(captured_md5_maps) == 1
+    assert captured_md5_maps[0].get("drive-file-shared-1") == "abc123md5"
+    assert res["skipped"] == 1
+    assert res["indexed"] == 0

@@ -3,23 +3,31 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
+  ChevronDown,
   ChevronRight,
   Clock,
   Copy,
+  Download,
+  FileText,
   Folder,
+  FolderInput,
   FolderOpen,
   FolderPlus,
   HardDrive,
   Link2,
+  MoreVertical,
   Pause,
   Play,
+  Plus,
   RefreshCw,
   Search,
   Shield,
   Sparkles,
+  Square,
   Terminal,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import { API_BASE } from "@/lib/api";
 
@@ -57,7 +65,27 @@ interface BreadcrumbItem {
   name: string;
 }
 
+interface DriveSyncProgress {
+  folderId: string;
+  batch: number;
+  indexed: number;
+  pending: number;
+  latestTitle: string | null;
+}
+
+interface LocalImportProgress {
+  folderId: string;
+  processed: number;
+  total: number;
+  indexed: number;
+  skipped: number;
+  errors: number;
+  currentFile: string;
+}
+
 type SelectorMode = "explore" | "manual";
+
+const SUPPORTED_LOCAL_EXTS = [".pdf", ".docx", ".md", ".txt", ".markdown", ".jpg", ".jpeg", ".png", ".webp"];
 
 function extractDriveFolderId(raw: string): string {
   const trimmed = raw.trim();
@@ -99,10 +127,19 @@ const STATUS_STYLE: Record<string, string> = {
   deleted: "bg-white/5 text-gray-500 border-white/10",
 };
 
-export function DriveTab({ token }: { token: string }) {
+export function DriveTab({
+  token,
+  onSummaryChange,
+}: {
+  token: string;
+  onSummaryChange?: () => void;
+}) {
   const [folders, setFolders] = useState<FolderRow[]>([]);
   const [docs, setDocs] = useState<DocRow[]>([]);
+  const [loadedInitial, setLoadedInitial] = useState(false);
 
+  // Painel recolhível de nova pasta
+  const [showAddPanel, setShowAddPanel] = useState(false);
   const [mode, setMode] = useState<SelectorMode>("explore");
   const [isLocalFolder, setIsLocalFolder] = useState(false);
 
@@ -125,18 +162,30 @@ export function DriveTab({ token }: { token: string }) {
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
-  // Sync / Upload / CLI
+  // Sync / Upload / Pasta do PC 1-clique / Menu do Card
   const [syncingFolderId, setSyncingFolderId] = useState<string | null>(null);
+  const [syncProgress, setSyncProgress] = useState<DriveSyncProgress | null>(null);
   const [syncingAll, setSyncingAll] = useState(false);
   const [uploadingFolderId, setUploadingFolderId] = useState<string | null>(null);
-  const [expandedCliId, setExpandedCliId] = useState<string | null>(null);
+  const [localImport, setLocalImport] = useState<LocalImportProgress | null>(null);
+  const [openMenuFolderId, setOpenMenuFolderId] = useState<string | null>(null);
+
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const dirInputRef = useRef<HTMLInputElement | null>(null);
   const uploadTargetFolderRef = useRef<FolderRow | null>(null);
   const stopSyncRef = useRef(false);
+  const stopLocalImportRef = useRef(false);
 
   // Filtro documentos e copy feedback
   const [docFolderFilter, setDocFolderFilter] = useState<string>("all");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (dirInputRef.current) {
+      dirInputRef.current.setAttribute("webkitdirectory", "");
+      dirInputRef.current.setAttribute("directory", "");
+    }
+  }, []);
 
   const loadFolders = useCallback(async () => {
     const res = await fetch(`${API_BASE}/v1/admin/drive/folders`, {
@@ -145,8 +194,15 @@ export function DriveTab({ token }: { token: string }) {
     });
     if (res.ok) {
       const data = await res.json();
-      setFolders(data.folders ?? []);
+      const loadedFolders: FolderRow[] = data.folders ?? [];
+      setFolders(loadedFolders);
       setDocs(data.documents ?? []);
+      setLoadedInitial((prev) => {
+        if (!prev && loadedFolders.length === 0) {
+          setShowAddPanel(true);
+        }
+        return true;
+      });
     }
   }, [token]);
 
@@ -192,6 +248,12 @@ export function DriveTab({ token }: { token: string }) {
     return map;
   }, [folders]);
 
+  const folderNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const f of folders) map.set(f.id, f.name);
+    return map;
+  }, [folders]);
+
   const filteredDocs = useMemo(() => {
     if (docFolderFilter === "all") return docs;
     return docs.filter((d) => d.folder_id === docFolderFilter);
@@ -227,7 +289,7 @@ export function DriveTab({ token }: { token: string }) {
       setAuthority(existing.authority_weight);
       setMirrorAcl(existing.mirror_drive_acl);
     }
-    setFeedback(`Pasta "${rf.name}" selecionada. Ajuste o nível ACL e clique em Salvar Pasta.`);
+    setFeedback(`Pasta "${rf.name}" selecionada. Ajuste o nível ACL e salve.`);
   };
 
   const handleSaveFolder = async (e: React.FormEvent) => {
@@ -259,8 +321,10 @@ export function DriveTab({ token }: { token: string }) {
       }
       setDriveId("");
       setName("");
-      setFeedback("Pasta salva. Clique em 'Sincronizar Agora' abaixo para indexar os documentos.");
+      setShowAddPanel(false);
+      setFeedback("Pasta salva! Use 'Sincronizar Drive' ou 'Pasta do PC' no card abaixo.");
       await loadFolders();
+      onSummaryChange?.();
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : "Erro ao salvar pasta.");
     } finally {
@@ -270,6 +334,13 @@ export function DriveTab({ token }: { token: string }) {
 
   const handleSyncFolder = async (folder: FolderRow) => {
     setSyncingFolderId(folder.id);
+    setSyncProgress({
+      folderId: folder.id,
+      batch: 0,
+      indexed: 0,
+      pending: 0,
+      latestTitle: null,
+    });
     setFeedback(null);
     stopSyncRef.current = false;
 
@@ -308,19 +379,29 @@ export function DriveTab({ token }: { token: string }) {
         totalUnsupported = batchUnsupported;
         lastPending = pending;
 
+        const latestTitle =
+          Array.isArray(data.processed_titles) && data.processed_titles.length > 0
+            ? String(data.processed_titles[data.processed_titles.length - 1])
+            : null;
+
+        setSyncProgress({
+          folderId: folder.id,
+          batch,
+          indexed: totalIndexed,
+          pending,
+          latestTitle,
+        });
+
         await loadFolders();
+        onSummaryChange?.();
 
         if (pending > 0 && !stopSyncRef.current) {
           if (batchIndexed === 0 && batchSkipped === 0) {
             haltedAntiLoop = true;
             break;
           }
-          const latestTitle =
-            Array.isArray(data.processed_titles) && data.processed_titles.length > 0
-              ? ` • Último: ${data.processed_titles[data.processed_titles.length - 1]}`
-              : "";
           setFeedback(
-            `Sincronizando "${folder.name}" (lote ${batch}): ${totalIndexed} indexado(s), ${pending} pendente(s)...${latestTitle}`
+            `Sincronizando "${folder.name}" (lote ${batch}): ${totalIndexed} indexado(s), ${pending} pendente(s)...`
           );
         } else {
           break;
@@ -348,6 +429,7 @@ export function DriveTab({ token }: { token: string }) {
     } finally {
       stopSyncRef.current = false;
       setSyncingFolderId(null);
+      setSyncProgress(null);
     }
   };
 
@@ -390,6 +472,7 @@ export function DriveTab({ token }: { token: string }) {
         `Sync geral (${data.synced_folders ?? results.length} pasta(s)): ${summaryParts.join(", ")}.${errNote}`
       );
       await loadFolders();
+      onSummaryChange?.();
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : "Erro no sync geral.");
     } finally {
@@ -400,6 +483,11 @@ export function DriveTab({ token }: { token: string }) {
   const triggerUploadForFolder = (folder: FolderRow) => {
     uploadTargetFolderRef.current = folder;
     uploadInputRef.current?.click();
+  };
+
+  const triggerDirectoryImport = (folder: FolderRow) => {
+    uploadTargetFolderRef.current = folder;
+    dirInputRef.current?.click();
   };
 
   const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -420,17 +508,134 @@ export function DriveTab({ token }: { token: string }) {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.detail ?? "Falha ao enviar arquivo.");
+        throw new Error(data.detail ?? "Falha no upload do arquivo.");
       }
       setFeedback(
-        `Arquivo "${file.name}" (${data.status}): ${data.chunks ?? 0} chunk(s) indexados em "${targetFolder.name}".`
+        `Upload "${file.name}" em "${targetFolder.name}": ${data.status}${
+          data.chunks ? ` (${data.chunks} chunks)` : ""
+        }.`
       );
       await loadFolders();
+      onSummaryChange?.();
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : "Erro no upload.");
     } finally {
       setUploadingFolderId(null);
     }
+  };
+
+  const handleDirectorySelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const rawFiles = Array.from(e.target.files ?? []);
+    const targetFolder = uploadTargetFolderRef.current;
+    e.target.value = "";
+    if (!targetFolder || rawFiles.length === 0) return;
+
+    const files = rawFiles.filter((file) => {
+      const lower = file.name.toLowerCase();
+      return SUPPORTED_LOCAL_EXTS.some((ext) => lower.endsWith(ext));
+    });
+
+    if (files.length === 0) {
+      setFeedback(
+        `Nenhum arquivo suportado (.pdf, .docx, .md, .txt, .jpg, .png, .webp) encontrado na pasta selecionada.`
+      );
+      return;
+    }
+
+    stopLocalImportRef.current = false;
+    let indexed = 0;
+    let skipped = 0;
+    let errors = 0;
+
+    setLocalImport({
+      folderId: targetFolder.id,
+      processed: 0,
+      total: files.length,
+      indexed: 0,
+      skipped: 0,
+      errors: 0,
+      currentFile: files[0].name,
+    });
+    setFeedback(null);
+
+    for (let idx = 0; idx < files.length; idx += 1) {
+      if (stopLocalImportRef.current) break;
+      const file = files[idx];
+      setLocalImport({
+        folderId: targetFolder.id,
+        processed: idx,
+        total: files.length,
+        indexed,
+        skipped,
+        errors,
+        currentFile: file.name,
+      });
+
+      try {
+        const form = new FormData();
+        form.append("file", file);
+        const res = await fetch(`${API_BASE}/v1/admin/drive/folders/${targetFolder.id}/upload`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+          body: form,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          errors += 1;
+        } else if (data.status === "indexed") {
+          indexed += 1;
+        } else if (data.status === "skipped") {
+          skipped += 1;
+        } else {
+          errors += 1;
+        }
+      } catch {
+        errors += 1;
+      }
+
+      setLocalImport({
+        folderId: targetFolder.id,
+        processed: idx + 1,
+        total: files.length,
+        indexed,
+        skipped,
+        errors,
+        currentFile: file.name,
+      });
+    }
+
+    await loadFolders();
+    onSummaryChange?.();
+
+    const aborted = stopLocalImportRef.current;
+    stopLocalImportRef.current = false;
+    setLocalImport(null);
+    setFeedback(
+      `Importação local "${targetFolder.name}"${aborted ? " (interrompida)" : ""}: ${indexed} indexado(s), ${skipped} já existente(s), ${errors} erro(s) de ${files.length} arquivo(s).`
+    );
+  };
+
+  const handleDownloadBat = (folder: FolderRow) => {
+    const slug = slugifyLocal(folder.name) || folder.id.slice(0, 8);
+    const script = [
+      "@echo off",
+      "chcp 65001 >nul",
+      `echo Iniciando ingestao local para "${folder.name}"...`,
+      `python -m worker.ingest_local --folder-path "%~dp0" --folder-id ${folder.id}`,
+      "pause",
+      "",
+    ].join("\r\n");
+
+    const blob = new Blob([script], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `ingerir-${slug}.bat`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    setFeedback(`Script "ingerir-${slug}.bat" baixado! Coloque-o na pasta do PC e dê 2 cliques.`);
   };
 
   const handleToggleSync = async (folder: FolderRow) => {
@@ -439,7 +644,8 @@ export function DriveTab({ token }: { token: string }) {
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ sync_enabled: !folder.sync_enabled }),
     });
-    loadFolders();
+    await loadFolders();
+    onSummaryChange?.();
   };
 
   const handleDeleteFolder = async (folder: FolderRow) => {
@@ -448,11 +654,13 @@ export function DriveTab({ token }: { token: string }) {
       method: "DELETE",
       headers: { Authorization: `Bearer ${token}` },
     });
-    loadFolders();
+    setOpenMenuFolderId(null);
+    await loadFolders();
+    onSummaryChange?.();
   };
 
   return (
-    <div className="space-y-6 text-xs">
+    <div className="space-y-5 text-xs">
       <input
         ref={uploadInputRef}
         type="file"
@@ -460,495 +668,664 @@ export function DriveTab({ token }: { token: string }) {
         onChange={handleFileSelected}
         className="hidden"
       />
+      <input
+        ref={dirInputRef}
+        type="file"
+        multiple
+        onChange={handleDirectorySelected}
+        className="hidden"
+      />
 
-      {/* Cabeçalho Seletor de Fontes */}
-      <section className="space-y-4 rounded-2xl border border-white/10 bg-bg-secondary p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="text-sm font-semibold text-white">Selecionar Pasta para Ingestão &amp; ACL</h3>
-            <p className="text-[11px] text-gray-400">
-              Navegue diretamente pelo Google Drive compartilhado ou cole o link/pasta local.
-            </p>
-          </div>
-
-          <div className="inline-flex rounded-xl border border-white/10 bg-bg-primary p-1">
-            <button
-              type="button"
-              onClick={() => setMode("explore")}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
-                mode === "explore"
-                  ? "bg-accent-blue text-white"
-                  : "text-gray-400 hover:text-gray-200"
-              }`}
-            >
-              <FolderOpen className="h-3.5 w-3.5" />
-              Explorar Google Drive
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode("manual")}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
-                mode === "manual"
-                  ? "bg-accent-purple text-white"
-                  : "text-gray-400 hover:text-gray-200"
-              }`}
-            >
-              <Link2 className="h-3.5 w-3.5" />
-              Link do Drive / Pasta Local
-            </button>
-          </div>
+      {/* Barra de Ação & Feedback */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-bg-secondary p-4">
+        <div>
+          <h2 className="text-sm font-semibold text-white">Fontes do Acervo &amp; Ingestão</h2>
+          <p className="text-[11px] text-gray-400">
+            Sincronize pastas do Google Drive ou importe pastas do computador em 1 clique.
+          </p>
         </div>
 
-        {/* Modo 1: Explorador Interativo Google Drive */}
-        {mode === "explore" && (
-          <div className="space-y-3 rounded-xl border border-white/10 bg-bg-primary/60 p-3.5">
-            {serviceEmail && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent-blue/25 bg-accent-blue/10 px-3 py-2 text-[11px]">
-                <div className="flex items-center gap-2 text-gray-200">
-                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent-blue" />
-                  <span>
-                    {driveDemo ? "Modo Demo • " : ""}Compartilhe suas pastas no Drive com:{" "}
-                    <code className="font-semibold text-white">{serviceEmail}</code>
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => copyText("svc-email", serviceEmail)}
-                  className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-bg-secondary px-2 py-1 text-[10px] text-gray-200 hover:bg-white/10"
-                >
-                  {copiedKey === "svc-email" ? (
-                    <Check className="h-3 w-3 text-emerald-400" />
-                  ) : (
-                    <Copy className="h-3 w-3" />
-                  )}
-                  {copiedKey === "svc-email" ? "Copiado" : "Copiar e-mail"}
-                </button>
-              </div>
-            )}
-
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative min-w-[200px] flex-1">
-                <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-gray-500" />
-                <input
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      loadRemoteDrive(currentParentId, searchTerm);
-                    }
-                  }}
-                  placeholder="Buscar pasta no Google Drive..."
-                  className="w-full rounded-lg border border-white/10 bg-bg-secondary py-2 pl-8 pr-3 text-white placeholder-gray-500 focus:border-accent-blue focus:outline-none"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={() => loadRemoteDrive(currentParentId, searchTerm)}
-                disabled={browsing}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-bg-secondary px-3 py-2 text-gray-200 hover:bg-white/10 disabled:opacity-50"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${browsing ? "animate-spin" : ""}`} />
-                Atualizar
-              </button>
-            </div>
-
-            {/* Breadcrumb */}
-            <div className="flex flex-wrap items-center gap-1 text-[11px] text-gray-400">
-              {breadcrumbs.map((bc, idx) => (
-                <span key={`${bc.id ?? "root"}-${idx}`} className="inline-flex items-center gap-1">
-                  {idx > 0 && <ChevronRight className="h-3 w-3 text-gray-600" />}
-                  <button
-                    type="button"
-                    onClick={() => handleBreadcrumbClick(idx)}
-                    className={`rounded px-1.5 py-0.5 hover:bg-white/5 ${
-                      idx === breadcrumbs.length - 1 ? "font-semibold text-white" : "text-gray-400"
-                    }`}
-                  >
-                    {bc.name}
-                  </button>
-                </span>
-              ))}
-            </div>
-
-            {browseError && (
-              <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-2.5 text-red-300">
-                {browseError}
-              </div>
-            )}
-
-            {driveConfigured === false ? (
-              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-amber-100">
-                Credencial do Google Drive (`GOOGLE_DRIVE_CREDENTIALS_JSON_B64`) não configurada
-                neste servidor. Use a aba <strong>Link do Drive / Pasta Local</strong> ao lado para
-                cadastrar pelo link ou pasta local.
-              </div>
-            ) : remoteFolders.length === 0 ? (
-              <div className="rounded-xl border border-white/5 bg-bg-secondary/60 p-4 text-center text-gray-400">
-                {browsing ? "Consultando Google Drive..." : "Nenhuma subpasta encontrada aqui."}
-              </div>
-            ) : (
-              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                {remoteFolders.map((rf) => {
-                  const isMonitored = monitoredByDriveId.has(rf.id);
-                  const isSelected = extractDriveFolderId(driveId) === rf.id;
-                  return (
-                    <div
-                      key={rf.id}
-                      className={`flex flex-col justify-between gap-2 rounded-xl border p-3 transition ${
-                        isSelected
-                          ? "border-accent-blue bg-accent-blue/10"
-                          : "border-white/10 bg-bg-secondary hover:border-white/20"
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <Folder className="h-4 w-4 shrink-0 text-accent-blue" />
-                          <span className="truncate font-medium text-white" title={rf.name}>
-                            {rf.name}
-                          </span>
-                        </div>
-                        {isMonitored && (
-                          <span className="shrink-0 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
-                            Monitorada
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex items-center justify-end gap-1.5 border-t border-white/5 pt-2">
-                        <button
-                          type="button"
-                          onClick={() => handleOpenSubfolder(rf)}
-                          className="rounded-lg border border-white/10 px-2.5 py-1 text-[11px] text-gray-300 hover:bg-white/5"
-                        >
-                          Abrir
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleSelectRemoteFolder(rf)}
-                          className="rounded-lg bg-accent-blue/20 px-2.5 py-1 text-[11px] font-medium text-accent-blue hover:bg-accent-blue/30"
-                        >
-                          Selecionar
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Modo 2: Link do Google Drive ou Pasta Local */}
-        {mode === "manual" && (
-          <div className="space-y-3 rounded-xl border border-white/10 bg-bg-primary/60 p-3.5">
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setIsLocalFolder(false);
-                  if (driveId.startsWith("local:")) setDriveId("");
-                }}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 ${
-                  !isLocalFolder
-                    ? "border-accent-blue bg-accent-blue/15 text-accent-blue"
-                    : "border-white/10 text-gray-400"
-                }`}
-              >
-                <Link2 className="h-3.5 w-3.5" />
-                Colar Link / ID do Google Drive
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsLocalFolder(true)}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 ${
-                  isLocalFolder
-                    ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
-                    : "border-white/10 text-gray-400"
-                }`}
-              >
-                <HardDrive className="h-3.5 w-3.5" />
-                Pasta Local / Upload Direto
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Barra de Configuração ACL + Salvar */}
-        <form onSubmit={handleSaveFolder} className="grid gap-3 border-t border-white/10 pt-4 sm:grid-cols-2">
-          {!isLocalFolder && (
-            <div>
-              <label className="mb-1 block text-[11px] text-gray-400">
-                Link ou ID da Pasta no Google Drive (preserva resourcekey)
-              </label>
-              <input
-                required
-                value={driveId}
-                onChange={(e) => setDriveId(e.target.value)}
-                placeholder="Cole https://drive.google.com/drive/folders/... ou o ID"
-                className="w-full rounded-lg border border-white/10 bg-bg-primary px-3 py-2 text-white focus:border-accent-blue focus:outline-none"
-              />
-            </div>
-          )}
-
-          <div className={isLocalFolder ? "sm:col-span-2" : ""}>
-            <label className="mb-1 block text-[11px] text-gray-400">Nome da Pasta no Acervo</label>
-            <input
-              required
-              value={name}
-              onChange={(e) => {
-                setName(e.target.value);
-                if (isLocalFolder) {
-                  const s = slugifyLocal(e.target.value);
-                  setDriveId(s ? `local:${s}` : "");
-                }
-              }}
-              placeholder="Ex.: Obras Doutrinárias Oficiais"
-              className="w-full rounded-lg border border-white/10 bg-bg-primary px-3 py-2 text-white focus:border-accent-blue focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label className="mb-1 block text-[11px] text-gray-400">Nível Mínimo de Acesso (ACL)</label>
-            <select
-              value={minLevel}
-              onChange={(e) => setMinLevel(Number(e.target.value))}
-              className="w-full rounded-lg border border-white/10 bg-bg-primary px-3 py-2 text-white"
-            >
-              <option value={10}>Nível 10 — Geral / Visitante</option>
-              <option value={20}>Nível 20 — Estudante / Pesquisador</option>
-              <option value={30}>Nível 30 — Coordenação / Instrutor</option>
-              <option value={100}>Nível 100 — Administrador</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-[11px] text-gray-400">Peso de Autoridade na Busca</label>
-            <select
-              value={authority}
-              onChange={(e) => setAuthority(Number(e.target.value))}
-              className="w-full rounded-lg border border-white/10 bg-bg-primary px-3 py-2 text-white"
-            >
-              <option value={3}>Autoridade 3 — Oficial / Primária (+24%)</option>
-              <option value={2}>Autoridade 2 — Complementar (+12%)</option>
-              <option value={1}>Autoridade 1 — Anotação / Rascunho</option>
-            </select>
-          </div>
-
-          {!isLocalFolder ? (
-            <label className="flex items-center gap-2 text-gray-300">
-              <input
-                type="checkbox"
-                checked={mirrorAcl}
-                onChange={(e) => setMirrorAcl(e.target.checked)}
-              />
-              Espelhar ACL do Google Drive (restrito por e-mail membro)
-            </label>
-          ) : (
-            <div className="flex items-center text-[11px] text-gray-400">
-              Identificador gerado: <code className="ml-1 text-emerald-300">{driveId || "local:..."}</code>
-            </div>
-          )}
-
+        <div className="flex flex-wrap items-center gap-2">
           <button
-            type="submit"
-            disabled={saving}
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-accent-blue px-4 py-2.5 font-medium text-white transition hover:opacity-90 disabled:opacity-50"
+            type="button"
+            onClick={() => setShowAddPanel((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 font-medium transition ${
+              showAddPanel
+                ? "border border-white/15 bg-bg-primary text-gray-200 hover:bg-white/5"
+                : "bg-accent-purple text-white hover:opacity-90"
+            }`}
           >
-            <FolderPlus className="h-4 w-4" />
-            {saving ? "Salvando..." : "Salvar Pasta para Indexação"}
+            {showAddPanel ? <X className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+            {showAddPanel ? "Fechar Seletor" : "Nova Pasta"}
+            {!showAddPanel && <ChevronDown className="h-3 w-3 opacity-75" />}
           </button>
-        </form>
 
-        {feedback && (
-          <div className="rounded-lg border border-accent-blue/30 bg-accent-blue/10 px-3 py-2 text-accent-blue">
-            {feedback}
-          </div>
-        )}
-      </section>
-
-      {/* Pastas Monitoradas */}
-      <section className="rounded-2xl border border-white/10 bg-bg-secondary p-4">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-white">
-            Pastas Monitoradas ({folders.length})
-          </h3>
           {folders.length > 0 && (
             <button
               type="button"
               disabled={syncingAll}
               onClick={handleSyncAll}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-accent-blue px-3.5 py-1.5 font-medium text-white transition hover:opacity-90 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-accent-blue px-3.5 py-2 font-medium text-white transition hover:opacity-90 disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${syncingAll ? "animate-spin" : ""}`} />
-              {syncingAll ? "Sincronizando Todas..." : "Sincronizar Todas"}
+              {syncingAll ? "Sincronizando..." : "Sincronizar Todas"}
             </button>
+          )}
+        </div>
+      </div>
+
+      {feedback && (
+        <div className="flex items-start justify-between gap-2 rounded-2xl border border-accent-blue/30 bg-accent-blue/10 px-4 py-3 text-accent-blue">
+          <span>{feedback}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="shrink-0 rounded p-0.5 text-accent-blue/70 hover:bg-white/5 hover:text-white"
+            aria-label="Fechar aviso"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Painel Recolhível: Adicionar Pasta */}
+      {showAddPanel && (
+        <section className="space-y-4 rounded-2xl border border-white/10 bg-bg-secondary p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-white">Selecionar Pasta para Ingestão &amp; ACL</h3>
+              <p className="text-[11px] text-gray-400">
+                Navegue diretamente pelo Google Drive compartilhado ou crie uma fonte local.
+              </p>
+            </div>
+
+            <div className="inline-flex rounded-xl border border-white/10 bg-bg-primary p-1">
+              <button
+                type="button"
+                onClick={() => setMode("explore")}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+                  mode === "explore"
+                    ? "bg-accent-blue text-white"
+                    : "text-gray-400 hover:text-gray-200"
+                }`}
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                Explorar Google Drive
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode("manual")}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+                  mode === "manual"
+                    ? "bg-accent-purple text-white"
+                    : "text-gray-400 hover:text-gray-200"
+                }`}
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                Link do Drive / Pasta Local
+              </button>
+            </div>
+          </div>
+
+          {mode === "explore" && (
+            <div className="space-y-3 rounded-xl border border-white/10 bg-bg-primary/60 p-3.5">
+              {serviceEmail && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent-blue/25 bg-accent-blue/10 px-3 py-2 text-[11px]">
+                  <div className="flex items-center gap-2 text-gray-200">
+                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent-blue" />
+                    <span>
+                      {driveDemo ? "Modo Demo • " : ""}Compartilhe suas pastas no Drive com:{" "}
+                      <code className="font-semibold text-white">{serviceEmail}</code>
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => copyText("svc-email", serviceEmail)}
+                    className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-bg-secondary px-2 py-1 text-[10px] text-gray-200 hover:bg-white/10"
+                  >
+                    {copiedKey === "svc-email" ? (
+                      <Check className="h-3 w-3 text-emerald-400" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    {copiedKey === "svc-email" ? "Copiado" : "Copiar e-mail"}
+                  </button>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative min-w-[200px] flex-1">
+                  <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-gray-500" />
+                  <input
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        loadRemoteDrive(currentParentId, searchTerm);
+                      }
+                    }}
+                    placeholder="Buscar pasta no Google Drive..."
+                    className="w-full rounded-lg border border-white/10 bg-bg-secondary py-2 pl-8 pr-3 text-white placeholder-gray-500 focus:border-accent-blue focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => loadRemoteDrive(currentParentId, searchTerm)}
+                  disabled={browsing}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-bg-secondary px-3 py-2 text-gray-200 hover:bg-white/10 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${browsing ? "animate-spin" : ""}`} />
+                  Atualizar
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1 text-[11px] text-gray-400">
+                {breadcrumbs.map((bc, idx) => (
+                  <span key={`${bc.id ?? "root"}-${idx}`} className="inline-flex items-center gap-1">
+                    {idx > 0 && <ChevronRight className="h-3 w-3 text-gray-600" />}
+                    <button
+                      type="button"
+                      onClick={() => handleBreadcrumbClick(idx)}
+                      className={`rounded px-1.5 py-0.5 hover:bg-white/5 ${
+                        idx === breadcrumbs.length - 1 ? "font-semibold text-white" : "text-gray-400"
+                      }`}
+                    >
+                      {bc.name}
+                    </button>
+                  </span>
+                ))}
+              </div>
+
+              {browseError && (
+                <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-2.5 text-red-300">
+                  {browseError}
+                </div>
+              )}
+
+              {driveConfigured === false ? (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-amber-100">
+                  Credencial do Google Drive não configurada neste servidor. Use{" "}
+                  <strong>Link do Drive / Pasta Local</strong> ao lado.
+                </div>
+              ) : remoteFolders.length === 0 ? (
+                <div className="rounded-xl border border-white/5 bg-bg-secondary/60 p-4 text-center text-gray-400">
+                  {browsing ? "Consultando Google Drive..." : "Nenhuma subpasta encontrada aqui."}
+                </div>
+              ) : (
+                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  {remoteFolders.map((rf) => {
+                    const isMonitored = monitoredByDriveId.has(rf.id);
+                    const isSelected = extractDriveFolderId(driveId) === rf.id;
+                    return (
+                      <div
+                        key={rf.id}
+                        className={`flex flex-col justify-between gap-2 rounded-xl border p-3 transition ${
+                          isSelected
+                            ? "border-accent-blue bg-accent-blue/10"
+                            : "border-white/10 bg-bg-secondary hover:border-white/20"
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <Folder className="h-4 w-4 shrink-0 text-accent-blue" />
+                            <span className="truncate font-medium text-white" title={rf.name}>
+                              {rf.name}
+                            </span>
+                          </div>
+                          {isMonitored && (
+                            <span className="shrink-0 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                              Monitorada
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center justify-end gap-1.5 border-t border-white/5 pt-2">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenSubfolder(rf)}
+                            className="rounded-lg border border-white/10 px-2.5 py-1 text-[11px] text-gray-300 hover:bg-white/5"
+                          >
+                            Abrir
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSelectRemoteFolder(rf)}
+                            className="rounded-lg bg-accent-blue/20 px-2.5 py-1 text-[11px] font-medium text-accent-blue hover:bg-accent-blue/30"
+                          >
+                            Selecionar
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {mode === "manual" && (
+            <div className="space-y-3 rounded-xl border border-white/10 bg-bg-primary/60 p-3.5">
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsLocalFolder(false);
+                    if (driveId.startsWith("local:")) setDriveId("");
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 ${
+                    !isLocalFolder
+                      ? "border-accent-blue bg-accent-blue/15 text-accent-blue"
+                      : "border-white/10 text-gray-400"
+                  }`}
+                >
+                  <Link2 className="h-3.5 w-3.5" />
+                  Colar Link / ID do Google Drive
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsLocalFolder(true);
+                    const slug = slugifyLocal(name) || "acervo-local";
+                    setDriveId(`local:${slug}`);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 ${
+                    isLocalFolder
+                      ? "border-emerald-500 bg-emerald-500/15 text-emerald-300"
+                      : "border-white/10 text-gray-400"
+                  }`}
+                >
+                  <HardDrive className="h-3.5 w-3.5" />
+                  Acervo Local (Computador / Pasta do PC)
+                </button>
+              </div>
+
+              {!isLocalFolder && (
+                <input
+                  required={!isLocalFolder}
+                  value={driveId}
+                  onChange={(e) => setDriveId(e.target.value)}
+                  placeholder="Cole a URL da pasta (https://drive.google.com/drive/folders/...) ou ID"
+                  className="w-full rounded-lg border border-white/10 bg-bg-secondary px-3 py-2 text-white placeholder-gray-500 focus:border-accent-blue focus:outline-none"
+                />
+              )}
+            </div>
+          )}
+
+          <form
+            onSubmit={handleSaveFolder}
+            className="grid gap-3 rounded-xl border border-white/10 bg-bg-primary/40 p-3.5 sm:grid-cols-2"
+          >
+            <div>
+              <label className="mb-1 block text-[11px] text-gray-400">Nome de Exibição da Pasta</label>
+              <input
+                required
+                value={name}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setName(val);
+                  if (isLocalFolder) {
+                    setDriveId(`local:${slugifyLocal(val) || "acervo-local"}`);
+                  }
+                }}
+                placeholder="Ex.: Doutrina Geral / Cartas Abertas"
+                className="w-full rounded-lg border border-white/10 bg-bg-primary px-3 py-2 text-white"
+              />
+            </div>
+
+            {!isLocalFolder && mode === "explore" && (
+              <div>
+                <label className="mb-1 block text-[11px] text-gray-400">ID / Link Selecionado</label>
+                <input
+                  required
+                  value={driveId}
+                  onChange={(e) => setDriveId(e.target.value)}
+                  placeholder="Selecione uma pasta no navegador acima"
+                  className="w-full rounded-lg border border-white/10 bg-bg-primary px-3 py-2 text-gray-300"
+                />
+              </div>
+            )}
+
+            <div>
+              <label className="mb-1 block text-[11px] text-gray-400">Nível Mínimo de Acesso (ACL)</label>
+              <select
+                value={minLevel}
+                onChange={(e) => setMinLevel(Number(e.target.value))}
+                className="w-full rounded-lg border border-white/10 bg-bg-primary px-3 py-2 text-white"
+              >
+                <option value={10}>Nível 10 — Geral / Visitante</option>
+                <option value={20}>Nível 20 — Estudante / Pesquisador</option>
+                <option value={30}>Nível 30 — Coordenação / Instrutor</option>
+                <option value={100}>Nível 100 — Administrador</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] text-gray-400">Peso de Autoridade na Busca</label>
+              <select
+                value={authority}
+                onChange={(e) => setAuthority(Number(e.target.value))}
+                className="w-full rounded-lg border border-white/10 bg-bg-primary px-3 py-2 text-white"
+              >
+                <option value={3}>Autoridade 3 — Oficial / Primária (+24%)</option>
+                <option value={2}>Autoridade 2 — Complementar (+12%)</option>
+                <option value={1}>Autoridade 1 — Anotação / Rascunho</option>
+              </select>
+            </div>
+
+            {!isLocalFolder ? (
+              <label className="flex items-center gap-2 text-gray-300">
+                <input
+                  type="checkbox"
+                  checked={mirrorAcl}
+                  onChange={(e) => setMirrorAcl(e.target.checked)}
+                />
+                Espelhar ACL do Google Drive (restrito por e-mail membro)
+              </label>
+            ) : (
+              <div className="flex items-center text-[11px] text-gray-400">
+                Identificador: <code className="ml-1 text-emerald-300">{driveId || "local:..."}</code>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-accent-blue px-4 py-2.5 font-medium text-white transition hover:opacity-90 disabled:opacity-50"
+            >
+              <FolderPlus className="h-4 w-4" />
+              {saving ? "Salvando..." : "Salvar Pasta para Indexação"}
+            </button>
+          </form>
+        </section>
+      )}
+
+      {/* Grid de Cards das Pastas (App Mobile / Bento) */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-semibold text-white">Pastas Monitoradas ({folders.length})</h3>
+          {loadedInitial && folders.length > 0 && (
+            <span className="text-[11px] text-gray-400">
+              Clique em <strong>Pasta do PC</strong> para enviar arquivos locais sem usar terminal
+            </span>
           )}
         </div>
 
         {folders.length === 0 ? (
-          <p className="rounded-xl border border-white/5 bg-bg-primary/40 p-4 text-center text-gray-400">
-            Nenhuma pasta cadastrada ainda. Selecione uma pasta acima para iniciar a ingestão.
-          </p>
+          <div className="rounded-2xl border border-dashed border-white/15 bg-bg-secondary/60 p-8 text-center text-gray-400">
+            Nenhuma pasta cadastrada ainda. Use o seletor acima para adicionar sua primeira fonte.
+          </div>
         ) : (
-          <div className="space-y-3">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             {folders.map((f) => {
               const lvl = LEVEL_BADGE[f.min_access_level] ?? {
                 label: `Nível ${f.min_access_level}`,
                 cls: "border-white/10 bg-white/5 text-gray-300",
               };
+              const isLocalRef = f.drive_folder_id.startsWith("local:");
               const isSyncing = syncingFolderId === f.id;
+              const activeSync = syncProgress?.folderId === f.id ? syncProgress : null;
+              const activeLocal = localImport?.folderId === f.id ? localImport : null;
               const isUploading = uploadingFolderId === f.id;
+              const isBusy = isSyncing || Boolean(activeLocal) || isUploading;
+              const menuOpen = openMenuFolderId === f.id;
               const cliCmd = `python -m worker.ingest_local --folder-path ./meu-drive --folder-id ${f.id}`;
+
+              const localPct =
+                activeLocal && activeLocal.total > 0
+                  ? Math.round((activeLocal.processed / activeLocal.total) * 100)
+                  : 0;
+
               return (
-                <div
+                <article
                   key={f.id}
-                  className="space-y-2.5 rounded-xl border border-white/10 bg-bg-surface p-3.5"
+                  className={`flex flex-col justify-between gap-3.5 rounded-2xl border p-4 transition ${
+                    isSyncing || activeLocal
+                      ? "border-accent-blue/50 bg-bg-secondary shadow-lg shadow-accent-blue/5"
+                      : "border-white/10 bg-bg-secondary hover:border-white/20"
+                  }`}
                 >
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-white">{f.name}</span>
-                        <span className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${lvl.cls}`}>
-                          <Shield className="mr-1 inline h-2.5 w-2.5" />
-                          {lvl.label}
-                        </span>
-                        <span className="rounded-full border border-white/10 bg-bg-primary px-2 py-0.5 text-[10px] text-gray-300">
-                          {AUTHORITY_LABEL[f.authority_weight] ?? `Autoridade ${f.authority_weight}`}
-                        </span>
-                        <span className="rounded-full border border-white/10 bg-bg-primary px-2 py-0.5 text-[10px] text-gray-300">
-                          {f.doc_count ?? 0} doc(s)
-                        </span>
-                        {f.mirror_drive_acl && (
-                          <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-300">
-                            ACL Espelhada
-                          </span>
-                        )}
+                  {/* Cabeçalho do Card */}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex min-w-0 items-start gap-2.5">
+                      <div
+                        className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                          isLocalRef
+                            ? "bg-emerald-500/15 text-emerald-300"
+                            : "bg-accent-blue/15 text-accent-blue"
+                        }`}
+                      >
+                        {isLocalRef ? <HardDrive className="h-4 w-4" /> : <Folder className="h-4 w-4" />}
                       </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-3 text-[11px] text-gray-400">
-                        <span>
-                          Drive/Ref: <code>{f.drive_folder_id}</code>
-                        </span>
-                        {f.last_synced_at && (
-                          <span className="inline-flex items-center gap-1 text-gray-400">
-                            <Clock className="h-3 w-3" />
-                            Último sync: {new Date(f.last_synced_at).toLocaleString("pt-BR")}
+                      <div className="min-w-0">
+                        <h4 className="truncate text-sm font-semibold text-white" title={f.name}>
+                          {f.name}
+                        </h4>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                          <span className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${lvl.cls}`}>
+                            <Shield className="mr-1 inline h-2.5 w-2.5" />
+                            {lvl.label}
                           </span>
-                        )}
+                          <span className="rounded-full border border-white/10 bg-bg-primary px-2 py-0.5 text-[10px] text-gray-300">
+                            {AUTHORITY_LABEL[f.authority_weight] ?? `Autoridade ${f.authority_weight}`}
+                          </span>
+                          {f.mirror_drive_acl && (
+                            <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-300">
+                              ACL Drive
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {!f.drive_folder_id.startsWith("local:") && (
-                        <>
-                          <button
-                            type="button"
-                            disabled={isSyncing}
-                            onClick={() => handleSyncFolder(f)}
-                            className="inline-flex items-center gap-1 rounded-lg bg-accent-blue/20 px-2.5 py-1 text-[11px] font-medium text-accent-blue hover:bg-accent-blue/30 disabled:opacity-50"
-                          >
-                            <RefreshCw className={`h-3 w-3 ${isSyncing ? "animate-spin" : ""}`} />
-                            {isSyncing ? "Sincronizando..." : "Sincronizar Agora"}
-                          </button>
-                          {isSyncing && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                stopSyncRef.current = true;
-                              }}
-                              className="inline-flex items-center gap-1 rounded-lg border border-red-500/30 bg-red-500/10 px-2 py-1 text-[11px] font-medium text-red-300 hover:bg-red-500/20"
-                            >
-                              Parar
-                            </button>
-                          )}
-                        </>
-                      )}
-
-                      <button
-                        type="button"
-                        disabled={isUploading}
-                        onClick={() => triggerUploadForFolder(f)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-bg-primary px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/10 disabled:opacity-50"
-                      >
-                        <Upload className="h-3 w-3" />
-                        {isUploading ? "Enviando..." : "Upload PDF/DOCX/IMG"}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleToggleSync(f)}
-                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] ${
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium ${
                           f.sync_enabled
                             ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
                             : "border-white/10 bg-bg-primary text-gray-400"
                         }`}
                       >
-                        {f.sync_enabled ? (
-                          <>
-                            <Play className="h-3 w-3" /> Sync Ativo
-                          </>
-                        ) : (
-                          <>
-                            <Pause className="h-3 w-3" /> Pausado
-                          </>
-                        )}
-                      </button>
+                        {f.sync_enabled ? <Play className="h-2.5 w-2.5" /> : <Pause className="h-2.5 w-2.5" />}
+                        {f.sync_enabled ? "Ativo" : "Pausado"}
+                      </span>
 
                       <button
                         type="button"
-                        onClick={() => setExpandedCliId((prev) => (prev === f.id ? null : f.id))}
-                        className="rounded-lg border border-white/10 p-1.5 text-gray-400 hover:bg-white/5 hover:text-gray-200"
-                        title="Comando CLI Local (áudio/OCR pesado)"
+                        onClick={() => setOpenMenuFolderId((prev) => (prev === f.id ? null : f.id))}
+                        className="rounded-lg border border-white/10 bg-bg-primary p-1.5 text-gray-400 hover:bg-white/10 hover:text-white"
+                        aria-label="Mais opções da pasta"
+                        title="Mais ações (Pausar, Script .bat 1-clique, Excluir)"
                       >
-                        <Terminal className="h-3.5 w-3.5" />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteFolder(f)}
-                        className="rounded-lg border border-red-500/20 p-1.5 text-red-300 hover:bg-red-500/10"
-                        title="Remover pasta"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <MoreVertical className="h-3.5 w-3.5" />
                       </button>
                     </div>
                   </div>
 
-                  {expandedCliId === f.id && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/5 bg-bg-primary px-3 py-2">
-                      <code className="truncate text-[11px] text-accent-blue">{cliCmd}</code>
-                      <button
-                        type="button"
-                        onClick={() => copyText(`cli-${f.id}`, cliCmd)}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-md border border-white/10 bg-bg-secondary px-2.5 py-1 text-[10px] text-gray-200 hover:bg-white/10"
-                      >
-                        {copiedKey === `cli-${f.id}` ? (
-                          <Check className="h-3 w-3 text-emerald-400" />
-                        ) : (
-                          <Copy className="h-3 w-3" />
-                        )}
-                        {copiedKey === `cli-${f.id}` ? "Comando copiado" : "Copiar ingest_local.py"}
-                      </button>
+                  {/* Mini-métricas do Card */}
+                  <div className="grid grid-cols-2 gap-2 rounded-xl border border-white/5 bg-bg-primary/60 px-3 py-2.5">
+                    <div>
+                      <div className="text-[10px] text-gray-500">Indexados</div>
+                      <div className="mt-0.5 flex items-center gap-1.5 text-sm font-semibold text-white">
+                        <FileText className="h-3.5 w-3.5 text-accent-blue" />
+                        {f.doc_count ?? 0} doc(s)
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-gray-500">Último Sync</div>
+                      <div className="mt-0.5 flex items-center gap-1 truncate text-[11px] text-gray-300">
+                        <Clock className="h-3 w-3 shrink-0 text-gray-500" />
+                        {f.last_synced_at
+                          ? new Date(f.last_synced_at).toLocaleString("pt-BR")
+                          : "Nunca sincronizada"}
+                      </div>
+                    </div>
+                    <div className="col-span-2 truncate border-t border-white/5 pt-1.5 text-[10px] text-gray-500">
+                      Ref: <code className="text-gray-400">{f.drive_folder_id}</code>
+                    </div>
+                  </div>
+
+                  {/* Barra de Progresso ao Vivo (Sync Drive ou Pasta do PC) */}
+                  {activeSync && (
+                    <div className="space-y-1.5 rounded-xl border border-accent-blue/30 bg-accent-blue/10 p-2.5">
+                      <div className="flex items-center justify-between text-[11px] text-accent-blue">
+                        <span className="font-medium">
+                          Lote {activeSync.batch} • {activeSync.indexed} indexado(s)
+                          {activeSync.pending > 0 ? ` • ${activeSync.pending} pendente(s)` : ""}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            stopSyncRef.current = true;
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-red-500/30 bg-red-500/15 px-2 py-0.5 text-[10px] font-medium text-red-200 hover:bg-red-500/25"
+                        >
+                          <Square className="h-2.5 w-2.5" />
+                          Parar
+                        </button>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-bg-primary">
+                        <div className="h-full w-2/3 animate-pulse rounded-full bg-accent-blue" />
+                      </div>
+                      {activeSync.latestTitle && (
+                        <div className="truncate text-[10px] text-gray-300">
+                          Atual: {activeSync.latestTitle}
+                        </div>
+                      )}
                     </div>
                   )}
-                </div>
+
+                  {activeLocal && (
+                    <div className="space-y-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-2.5">
+                      <div className="flex items-center justify-between text-[11px] text-emerald-300">
+                        <span className="font-medium">
+                          Importando PC: {activeLocal.processed}/{activeLocal.total} ({localPct}%)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            stopLocalImportRef.current = true;
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-red-500/30 bg-red-500/15 px-2 py-0.5 text-[10px] font-medium text-red-200 hover:bg-red-500/25"
+                        >
+                          <Square className="h-2.5 w-2.5" />
+                          Parar
+                        </button>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-bg-primary">
+                        <div
+                          className="h-full rounded-full bg-emerald-400 transition-all"
+                          style={{ width: `${localPct}%` }}
+                        />
+                      </div>
+                      <div className="truncate text-[10px] text-gray-300">
+                        {activeLocal.currentFile} • {activeLocal.indexed} indexado(s)
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Menu Recolhível ⋯ */}
+                  {menuOpen && (
+                    <div className="space-y-2 rounded-xl border border-white/10 bg-bg-primary p-3">
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleSync(f)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-bg-secondary px-2.5 py-1.5 text-[11px] text-gray-200 hover:bg-white/10"
+                        >
+                          {f.sync_enabled ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                          {f.sync_enabled ? "Pausar Cron" : "Ativar Cron"}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadBat(f)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-accent-blue/30 bg-accent-blue/15 px-2.5 py-1.5 text-[11px] font-medium text-accent-blue hover:bg-accent-blue/25"
+                        >
+                          <Download className="h-3 w-3" />
+                          Script 1-Clique (.bat)
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => copyText(`cli-${f.id}`, cliCmd)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-bg-secondary px-2.5 py-1.5 text-[11px] text-gray-200 hover:bg-white/10"
+                        >
+                          {copiedKey === `cli-${f.id}` ? (
+                            <Check className="h-3 w-3 text-emerald-400" />
+                          ) : (
+                            <Terminal className="h-3 w-3" />
+                          )}
+                          {copiedKey === `cli-${f.id}` ? "Copiado" : "Copiar CLI"}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteFolder(f)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-[11px] text-red-300 hover:bg-red-500/20"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          Remover
+                        </button>
+                      </div>
+                      <code className="block truncate rounded bg-bg-secondary px-2 py-1 text-[10px] text-gray-400">
+                        {cliCmd}
+                      </code>
+                    </div>
+                  )}
+
+                  {/* Rodapé de Ações Limpas */}
+                  <div className="flex flex-wrap items-center gap-2 border-t border-white/5 pt-2.5">
+                    {!isLocalRef && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleSyncFolder(f)}
+                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-accent-blue px-3 py-2 text-[11px] font-medium text-white transition hover:opacity-90 disabled:opacity-50"
+                      >
+                        <RefreshCw className={`h-3.5 w-3.5 ${isSyncing ? "animate-spin" : ""}`} />
+                        {isSyncing ? "Sincronizando..." : "Sincronizar Drive"}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => triggerDirectoryImport(f)}
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/15 px-3 py-2 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/25 disabled:opacity-50"
+                    >
+                      <FolderInput className="h-3.5 w-3.5" />
+                      {activeLocal ? "Importando..." : "Pasta do PC"}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => triggerUploadForFolder(f)}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-bg-primary px-3 py-2 text-[11px] text-gray-200 transition hover:bg-white/10 disabled:opacity-50"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      {isUploading ? "Enviando..." : "Arquivo"}
+                    </button>
+                  </div>
+                </article>
               );
             })}
           </div>
         )}
       </section>
 
-      {/* Documentos Recentes */}
+      {/* Documentos Indexados / Recentes em Cards */}
       <section className="rounded-2xl border border-white/10 bg-bg-secondary p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-white">
-            Documentos Indexados / Recentes ({filteredDocs.length})
+            Documentos Recentes ({filteredDocs.length})
           </h3>
           {folders.length > 0 && (
             <select
               value={docFolderFilter}
               onChange={(e) => setDocFolderFilter(e.target.value)}
-              className="rounded-lg border border-white/10 bg-bg-primary px-2.5 py-1 text-[11px] text-gray-300"
+              className="rounded-xl border border-white/10 bg-bg-primary px-3 py-1.5 text-[11px] text-gray-300"
             >
               <option value="all">Todas as pastas</option>
               {folders.map((f) => (
@@ -961,21 +1338,30 @@ export function DriveTab({ token }: { token: string }) {
         </div>
 
         {filteredDocs.length === 0 ? (
-          <p className="text-center text-gray-500">Nenhum documento indexado para o filtro atual.</p>
+          <p className="py-4 text-center text-gray-500">Nenhum documento indexado para o filtro atual.</p>
         ) : (
-          <div className="space-y-1.5">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {filteredDocs.map((d) => {
               const stCls = STATUS_STYLE[d.ingestion_status] ?? STATUS_STYLE.deleted;
+              const folderLabel = folderNameById.get(d.folder_id);
               return (
                 <div
                   key={d.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-bg-surface px-3 py-2"
+                  className="flex items-center justify-between gap-2 rounded-xl border border-white/5 bg-bg-surface px-3.5 py-2.5"
                 >
                   <div className="min-w-0">
-                    <span className="font-medium text-white">{d.title}</span>
-                    {d.doc_year && <span className="ml-2 text-gray-400">({d.doc_year})</span>}
+                    <div className="truncate font-medium text-white" title={d.title}>
+                      {d.title}
+                    </div>
+                    <div className="mt-0.5 truncate text-[10px] text-gray-400">
+                      {folderLabel ? `${folderLabel}` : ""}
+                      {d.doc_year ? ` • ${d.doc_year}` : ""}
+                      {d.error_message && d.ingestion_status === "error"
+                        ? ` • ${d.error_message}`
+                        : ""}
+                    </div>
                   </div>
-                  <span className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${stCls}`}>
+                  <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium ${stCls}`}>
                     {d.ingestion_status}
                   </span>
                 </div>

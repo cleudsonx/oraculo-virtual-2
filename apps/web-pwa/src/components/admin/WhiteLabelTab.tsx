@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Palette, Save, Shield } from "lucide-react";
 import { API_BASE, fetchPublicBranding } from "@/lib/api";
 
 export function WhiteLabelTab({ token }: { token: string }) {
@@ -49,71 +50,83 @@ export function WhiteLabelTab({ token }: { token: string }) {
   };
 
   return (
-    <form
-      onSubmit={handleSave}
-      className="space-y-4 rounded-2xl border border-white/10 bg-bg-secondary p-4 text-xs"
-    >
-      <h3 className="text-sm font-semibold text-white">White-Label &amp; Política de Ingresso</h3>
+    <form onSubmit={handleSave} className="space-y-5 text-xs">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <section className="space-y-3 rounded-2xl border border-white/10 bg-bg-secondary p-4">
+          <div className="flex items-center gap-2">
+            <Palette className="h-4 w-4 text-accent-blue" />
+            <h3 className="text-sm font-semibold text-white">Identidade Visual</h3>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-[11px] text-gray-400">Nome do App</label>
+              <input
+                value={appName}
+                onChange={(e) => setAppName(e.target.value)}
+                className="w-full rounded-xl border border-white/10 bg-bg-primary px-3 py-2 text-white"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] text-gray-400">Subtítulo</label>
+              <input
+                value={subtitle}
+                onChange={(e) => setSubtitle(e.target.value)}
+                className="w-full rounded-xl border border-white/10 bg-bg-primary px-3 py-2 text-white"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] text-gray-400">Cor Primária</label>
+              <input
+                value={primaryColor}
+                onChange={(e) => setPrimaryColor(e.target.value)}
+                className="w-full rounded-xl border border-white/10 bg-bg-primary px-3 py-2 text-white"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] text-gray-400">Cor de Destaque</label>
+              <input
+                value={accentColor}
+                onChange={(e) => setAccentColor(e.target.value)}
+                className="w-full rounded-xl border border-white/10 bg-bg-primary px-3 py-2 text-white"
+              />
+            </div>
+          </div>
+        </section>
 
-      <div className="grid gap-3 sm:grid-cols-2">
-        <div>
-          <label className="mb-1 block text-gray-400">Nome do App</label>
-          <input
-            value={appName}
-            onChange={(e) => setAppName(e.target.value)}
-            className="w-full rounded-lg border border-white/10 bg-bg-primary px-3 py-2 text-white"
-          />
-        </div>
-        <div>
-          <label className="mb-1 block text-gray-400">Subtítulo</label>
-          <input
-            value={subtitle}
-            onChange={(e) => setSubtitle(e.target.value)}
-            className="w-full rounded-lg border border-white/10 bg-bg-primary px-3 py-2 text-white"
-          />
-        </div>
-        <div>
-          <label className="mb-1 block text-gray-400">Cor Primária</label>
-          <input
-            value={primaryColor}
-            onChange={(e) => setPrimaryColor(e.target.value)}
-            className="w-full rounded-lg border border-white/10 bg-bg-primary px-3 py-2 text-white"
-          />
-        </div>
-        <div>
-          <label className="mb-1 block text-gray-400">Cor de Destaque</label>
-          <input
-            value={accentColor}
-            onChange={(e) => setAccentColor(e.target.value)}
-            className="w-full rounded-lg border border-white/10 bg-bg-primary px-3 py-2 text-white"
-          />
-        </div>
-      </div>
-
-      <div>
-        <label className="mb-1 block text-gray-400">Aviso LGPD (Tela de Login)</label>
-        <textarea
-          rows={3}
-          value={lgpdNotice}
-          onChange={(e) => setLgpdNotice(e.target.value)}
-          className="w-full rounded-lg border border-white/10 bg-bg-primary p-3 text-white"
-        />
-      </div>
-
-      <div>
-        <label className="mb-1 block text-gray-400">Política de Ingresso</label>
-        <select
-          value={entryMode}
-          onChange={(e) => setEntryMode(e.target.value)}
-          className="rounded-lg border border-white/10 bg-bg-primary px-3 py-2 text-white"
-        >
-          <option value="base_plus_approval">Base Geral + Aprovação para Elevação</option>
-          <option value="whitelist_only">Somente Whitelist Prévia</option>
-        </select>
+        <section className="space-y-3 rounded-2xl border border-white/10 bg-bg-secondary p-4">
+          <div className="flex items-center gap-2">
+            <Shield className="h-4 w-4 text-accent-purple" />
+            <h3 className="text-sm font-semibold text-white">Política de Ingresso &amp; LGPD</h3>
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-gray-400">Política de Ingresso</label>
+            <select
+              value={entryMode}
+              onChange={(e) => setEntryMode(e.target.value)}
+              className="w-full rounded-xl border border-white/10 bg-bg-primary px-3 py-2 text-white"
+            >
+              <option value="base_plus_approval">Base Geral + Aprovação para Elevação</option>
+              <option value="whitelist_only">Somente Whitelist Prévia</option>
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-gray-400">Aviso LGPD (Tela de Login)</label>
+            <textarea
+              rows={3}
+              value={lgpdNotice}
+              onChange={(e) => setLgpdNotice(e.target.value)}
+              className="w-full rounded-xl border border-white/10 bg-bg-primary p-3 text-white"
+            />
+          </div>
+        </section>
       </div>
 
       <div className="flex items-center gap-3">
-        <button type="submit" className="rounded-lg bg-accent-blue px-4 py-2 font-medium text-white">
+        <button
+          type="submit"
+          className="inline-flex items-center gap-1.5 rounded-xl bg-accent-blue px-4 py-2.5 font-medium text-white transition hover:opacity-90"
+        >
+          <Save className="h-3.5 w-3.5" />
           Salvar Configurações
         </button>
         {saved && <span className="text-emerald-300">Configurações atualizadas ao vivo.</span>}
