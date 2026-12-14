@@ -11,5 +11,8 @@ dist/
 build/
 next-env.d.ts
 *.tsbuildinfo
-apps/web-pwa/public/sw.js
 apps/web-pwa/public/swe-worker-*.js
+.vinext/
+.wrangler/
+apps/web-pwa/dist/
+supabase/
