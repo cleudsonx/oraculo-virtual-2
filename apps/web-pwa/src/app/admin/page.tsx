@@ -59,7 +59,7 @@ const EMPTY_SUMMARY: AdminSummary = {
 
 export default function AdminPage() {
   const router = useRouter();
-  const { profile, token, loading } = useAuth();
+  const { profile, token, loading, getFreshToken } = useAuth();
   const [activeTab, setActiveTab] = useState<TabKey>("drive");
   const [summary, setSummary] = useState<AdminSummary>(EMPTY_SUMMARY);
   const [refreshingSummary, setRefreshingSummary] = useState(false);
@@ -286,7 +286,9 @@ export default function AdminPage() {
       </div>
 
       {activeTab === "users" && <UsersTab token={token} />}
-      {activeTab === "drive" && <DriveTab token={token} onSummaryChange={loadSummary} />}
+      {activeTab === "drive" && (
+        <DriveTab token={token} getFreshToken={getFreshToken} onSummaryChange={loadSummary} />
+      )}
       {activeTab === "quotas" && <QuotasTab token={token} />}
       {activeTab === "quality" && <QualityTab token={token} />}
       {activeTab === "whitelabel" && <WhiteLabelTab token={token} />}

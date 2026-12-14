@@ -129,9 +129,11 @@ const STATUS_STYLE: Record<string, string> = {
 
 export function DriveTab({
   token,
+  getFreshToken,
   onSummaryChange,
 }: {
   token: string;
+  getFreshToken?: (forceRefresh?: boolean) => Promise<string | null>;
   onSummaryChange?: () => void;
 }) {
   const [folders, setFolders] = useState<FolderRow[]>([]);
@@ -187,9 +189,28 @@ export function DriveTab({
     }
   }, []);
 
+  const authFetch = useCallback(
+    async (url: string, init?: RequestInit): Promise<Response> => {
+      const activeToken = (getFreshToken ? await getFreshToken(false) : null) ?? token;
+      const makeHeaders = (tk: string) => {
+        const headers = new Headers(init?.headers);
+        headers.set("Authorization", `Bearer ${tk}`);
+        return headers;
+      };
+      let res = await fetch(url, { ...init, headers: makeHeaders(activeToken) });
+      if (res.status === 401 && getFreshToken) {
+        const refreshed = await getFreshToken(true);
+        if (refreshed) {
+          res = await fetch(url, { ...init, headers: makeHeaders(refreshed) });
+        }
+      }
+      return res;
+    },
+    [getFreshToken, token]
+  );
+
   const loadFolders = useCallback(async () => {
-    const res = await fetch(`${API_BASE}/v1/admin/drive/folders`, {
-      headers: { Authorization: `Bearer ${token}` },
+    const res = await authFetch(`${API_BASE}/v1/admin/drive/folders`, {
       cache: "no-store",
     });
     if (res.ok) {
@@ -354,11 +375,10 @@ export function DriveTab({
     let haltedAntiLoop = false;
 
     try {
-      while (!stopSyncRef.current && batch < 50) {
+      while (!stopSyncRef.current && batch < 500) {
         batch += 1;
-        const res = await fetch(`${API_BASE}/v1/admin/drive/folders/${folder.id}/sync`, {
+        const res = await authFetch(`${API_BASE}/v1/admin/drive/folders/${folder.id}/sync`, {
           method: "POST",
-          headers: { Authorization: `Bearer ${token}` },
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
@@ -437,9 +457,8 @@ export function DriveTab({
     setSyncingAll(true);
     setFeedback(null);
     try {
-      const res = await fetch(`${API_BASE}/v1/admin/drive/sync-all`, {
+      const res = await authFetch(`${API_BASE}/v1/admin/drive/sync-all`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -501,9 +520,8 @@ export function DriveTab({
     try {
       const form = new FormData();
       form.append("file", file);
-      const res = await fetch(`${API_BASE}/v1/admin/drive/folders/${targetFolder.id}/upload`, {
+      const res = await authFetch(`${API_BASE}/v1/admin/drive/folders/${targetFolder.id}/upload`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
         body: form,
       });
       const data = await res.json().catch(() => ({}));
@@ -574,9 +592,8 @@ export function DriveTab({
       try {
         const form = new FormData();
         form.append("file", file);
-        const res = await fetch(`${API_BASE}/v1/admin/drive/folders/${targetFolder.id}/upload`, {
+        const res = await authFetch(`${API_BASE}/v1/admin/drive/folders/${targetFolder.id}/upload`, {
           method: "POST",
-          headers: { Authorization: `Bearer ${token}` },
           body: form,
         });
         const data = await res.json().catch(() => ({}));

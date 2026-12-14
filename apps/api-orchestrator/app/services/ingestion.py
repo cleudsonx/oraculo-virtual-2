@@ -230,7 +230,7 @@ def extract_text_segments_with_meta(
                 txt = page.get_text("text").strip()
                 if len(txt) >= 25:
                     page_results[idx] = (f"Pág. {idx + 1}", txt)
-                elif len(ocr_tasks) < 25:
+                elif len(ocr_tasks) < 60:
                     png_bytes = page.get_pixmap(dpi=150).tobytes("png")
                     ocr_tasks.append((idx, png_bytes, txt))
                 elif txt:
@@ -540,7 +540,7 @@ def _list_and_download_drive_files_sync(
     root_folder_id: str,
     resource_key: str | None,
     existing_md5_by_file_id: dict[str, str],
-    max_files: int = 200,
+    max_files: int = 5000,
     max_batch_weight: int = 4,
 ) -> dict[str, Any]:
     from google.oauth2 import service_account
@@ -591,7 +591,7 @@ def _list_and_download_drive_files_sync(
 
     while queue and len(discovered) < max_files:
         curr_folder, depth = queue.pop(0)
-        if curr_folder in visited or depth > 4:
+        if curr_folder in visited or depth > 12:
             continue
         visited.add(curr_folder)
 
@@ -600,7 +600,7 @@ def _list_and_download_drive_files_sync(
             req = service.files().list(
                 q=f"'{curr_folder}' in parents and trashed = false",
                 fields="nextPageToken, files(id, name, mimeType, md5Checksum, webViewLink, size, shortcutDetails(targetId, targetMimeType))",
-                pageSize=50,
+                pageSize=100,
                 pageToken=page_token,
                 supportsAllDrives=True,
                 includeItemsFromAllDrives=True,

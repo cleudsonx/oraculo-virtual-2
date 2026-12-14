@@ -1,7 +1,7 @@
 "use client";
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
-import { onAuthStateChanged, signInWithPopup, signOut as fbSignOut, type User as FirebaseUser } from "firebase/auth";
+import { onIdTokenChanged, signInWithPopup, signOut as fbSignOut, type User as FirebaseUser } from "firebase/auth";
 import { acceptLgpd, fetchMe } from "@/lib/api";
 import { getFirebaseAuth, googleProvider } from "@/lib/firebase";
 import type { UserProfile } from "@/lib/types";
@@ -25,6 +25,7 @@ interface AuthContextValue {
   signOut: () => Promise<void>;
   confirmLgpd: () => Promise<void>;
   refreshProfile: () => Promise<void>;
+  getFreshToken: (forceRefresh?: boolean) => Promise<string | null>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -66,7 +67,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setLoading(false);
       return;
     }
-    const unsub = onAuthStateChanged(auth, async (fbUser) => {
+    const unsub = onIdTokenChanged(auth, async (fbUser) => {
       setFirebaseUser(fbUser);
       if (!fbUser) {
         setProfile(null);
@@ -140,6 +141,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const getFreshToken = useCallback(
+    async (forceRefresh = false): Promise<string | null> => {
+      const currentUser = getFirebaseAuth()?.currentUser ?? firebaseUser;
+      if (currentUser) {
+        const fresh = await currentUser.getIdToken(Boolean(forceRefresh));
+        setToken(fresh);
+        return fresh;
+      }
+      return token;
+    },
+    [firebaseUser, token]
+  );
+
   return (
     <AuthContext.Provider
       value={{
@@ -156,6 +170,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         signOut,
         confirmLgpd,
         refreshProfile,
+        getFreshToken,
       }}
     >
       {children}
