@@ -178,3 +178,55 @@ async def test_admin_drive_glossary_regression_and_whitelabel(
 
     logs = (await db_session.execute(select(AuditLog))).scalars().all()
     assert len(logs) >= 4
+
+
+@pytest.mark.asyncio
+async def test_admin_drive_browse_patch_and_delete(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    non_admin_browse = await client.get(
+        "/v1/admin/drive/browse",
+        headers={"Authorization": "Bearer test:uid-u2:comum2@exemplo.com"},
+    )
+    assert non_admin_browse.status_code == 403
+
+    admin_headers = await _create_admin(db_session, email="admin-drive@exemplo.com")
+
+    browse_resp = await client.get("/v1/admin/drive/browse", headers=admin_headers)
+    assert browse_resp.status_code == 200
+    browse_data = browse_resp.json()
+    assert browse_data["configured"] is True
+    assert len(browse_data["folders"]) >= 3
+
+    created = await client.post(
+        "/v1/admin/drive/folders",
+        headers=admin_headers,
+        json={
+            "drive_folder_id": browse_data["folders"][0]["id"],
+            "name": browse_data["folders"][0]["name"],
+            "min_access_level": 10,
+            "authority_weight": 3,
+        },
+    )
+    assert created.status_code == 201
+    folder_uuid = created.json()["id"]
+
+    list_resp = await client.get("/v1/admin/drive/folders", headers=admin_headers)
+    assert list_resp.status_code == 200
+    assert list_resp.json()["folders"][0]["doc_count"] == 0
+
+    patch_resp = await client.patch(
+        f"/v1/admin/drive/folders/{folder_uuid}",
+        headers=admin_headers,
+        json={"min_access_level": 30, "sync_enabled": False},
+    )
+    assert patch_resp.status_code == 200
+    assert patch_resp.json()["min_access_level"] == 30
+    assert patch_resp.json()["sync_enabled"] is False
+
+    del_resp = await client.delete(f"/v1/admin/drive/folders/{folder_uuid}", headers=admin_headers)
+    assert del_resp.status_code == 200
+    assert del_resp.json()["ok"] is True
+
+    after_del = await client.get("/v1/admin/drive/folders", headers=admin_headers)
+    assert after_del.json()["folders"] == []

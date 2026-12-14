@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+import asyncio
+import base64
+import json
 from datetime import datetime, timezone
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import Settings, get_settings
 from app.core.security import AuthContext, require_admin
 from app.db.models import (
     AccessRequest,
@@ -76,6 +80,14 @@ class DriveFolderUpsert(BaseModel):
     authority_weight: int = Field(default=2, ge=1, le=3)
     mirror_drive_acl: bool = False
     sync_enabled: bool = True
+
+
+class DriveFolderPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    min_access_level: int | None = Field(default=None, ge=0, le=100)
+    authority_weight: int | None = Field(default=None, ge=1, le=3)
+    mirror_drive_acl: bool | None = None
+    sync_enabled: bool | None = None
 
 
 class UpdateRoleCapsRequest(BaseModel):
@@ -278,6 +290,11 @@ async def list_drive_folders(
         await db.execute(select(Document).order_by(Document.updated_at.desc()).limit(100))
     ).scalars().all()
 
+    count_rows = (
+        await db.execute(select(Document.folder_id, func.count(Document.id)).group_by(Document.folder_id))
+    ).all()
+    doc_counts = {fid: int(cnt) for fid, cnt in count_rows}
+
     return {
         "folders": [
             {
@@ -288,6 +305,7 @@ async def list_drive_folders(
                 "authority_weight": f.authority_weight,
                 "mirror_drive_acl": f.mirror_drive_acl,
                 "sync_enabled": f.sync_enabled,
+                "doc_count": doc_counts.get(f.id, 0),
                 "last_synced_at": f.last_synced_at.isoformat() if f.last_synced_at else None,
             }
             for f in folders
@@ -304,6 +322,117 @@ async def list_drive_folders(
             }
             for d in docs
         ],
+    }
+
+
+def _escape_drive_query_literal(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("'", "\\'")
+
+
+def _browse_google_drive_sync(
+    credentials_b64: str,
+    parent_id: str | None,
+    search: str | None,
+) -> dict[str, Any]:
+    from google.oauth2 import service_account
+    from googleapiclient.discovery import build
+
+    raw_json = base64.b64decode(credentials_b64).decode("utf-8")
+    info = json.loads(raw_json)
+    creds = service_account.Credentials.from_service_account_info(
+        info,
+        scopes=["https://www.googleapis.com/auth/drive.readonly"],
+    )
+    service = build("drive", "v3", credentials=creds, cache_discovery=False)
+
+    clauses = ["mimeType = 'application/vnd.google-apps.folder'", "trashed = false"]
+    if parent_id:
+        clauses.append(f"'{_escape_drive_query_literal(parent_id)}' in parents")
+    if search and search.strip():
+        clauses.append(f"name contains '{_escape_drive_query_literal(search.strip())}'")
+
+    resp = (
+        service.files()
+        .list(
+            q=" and ".join(clauses),
+            fields="files(id, name, webViewLink, shared)",
+            orderBy="name",
+            pageSize=50,
+            supportsAllDrives=True,
+            includeItemsFromAllDrives=True,
+        )
+        .execute()
+    )
+
+    folders = [
+        {
+            "id": item["id"],
+            "name": item["name"],
+            "web_view_link": item.get("webViewLink"),
+            "shared": bool(item.get("shared", True)),
+        }
+        for item in resp.get("files", [])
+    ]
+    return {
+        "configured": True,
+        "demo": False,
+        "service_account_email": info.get("client_email"),
+        "folders": folders,
+    }
+
+
+@router.get("/drive/browse")
+async def browse_drive_folders(
+    parent_id: str | None = Query(default=None),
+    search: str | None = Query(default=None),
+    auth: AuthContext = Depends(require_admin),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    if settings.ENV == "test":
+        demo_tree: dict[str, list[dict[str, Any]]] = {
+            "root": [
+                {"id": "demo-drv-acervo-geral", "name": "01 - Acervo Doutrinário Público", "web_view_link": None, "shared": True},
+                {"id": "demo-drv-estudos", "name": "02 - Cadernos de Estudo", "web_view_link": None, "shared": True},
+                {"id": "demo-drv-coordenacao", "name": "03 - Atas da Coordenação", "web_view_link": None, "shared": True},
+            ],
+            "demo-drv-acervo-geral": [
+                {"id": "demo-drv-obras-basicas", "name": "Obras Básicas", "web_view_link": None, "shared": True},
+                {"id": "demo-drv-audios", "name": "Palestras em Áudio", "web_view_link": None, "shared": True},
+            ],
+        }
+        if search and search.strip():
+            needle = search.strip().casefold()
+            all_items = [item for items in demo_tree.values() for item in items]
+            filtered = [item for item in all_items if needle in item["name"].casefold()]
+        else:
+            filtered = demo_tree.get(parent_id or "root", [])
+
+        return {
+            "configured": True,
+            "demo": True,
+            "service_account_email": "demo-drive@acervo-vivo.iam.gserviceaccount.com",
+            "folders": filtered,
+        }
+
+    if settings.GOOGLE_DRIVE_CREDENTIALS_JSON_B64:
+        try:
+            return await asyncio.to_thread(
+                _browse_google_drive_sync,
+                settings.GOOGLE_DRIVE_CREDENTIALS_JSON_B64,
+                parent_id,
+                search,
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Falha ao listar pastas no Google Drive: {exc}",
+            ) from exc
+
+    return {
+        "configured": False,
+        "demo": False,
+        "service_account_email": None,
+        "folders": [],
     }
 
 
@@ -340,6 +469,52 @@ async def upsert_drive_folder(
     await db.commit()
     await db.refresh(folder)
     return {"id": str(folder.id), "drive_folder_id": folder.drive_folder_id, "name": folder.name}
+
+
+@router.patch("/drive/folders/{folder_id}")
+async def update_drive_folder(
+    folder_id: UUID,
+    body: DriveFolderPatch,
+    auth: AuthContext = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    folder = (await db.execute(select(DriveFolder).where(DriveFolder.id == folder_id))).scalar_one_or_none()
+    if folder is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Pasta não encontrada.")
+
+    updates = body.model_dump(exclude_none=True)
+    for field_name, val in updates.items():
+        setattr(folder, field_name, val)
+
+    _log_admin_action(db, auth, "drive_folder_updated", str(folder.id), updates)
+    await db.commit()
+    await db.refresh(folder)
+    return {
+        "id": str(folder.id),
+        "drive_folder_id": folder.drive_folder_id,
+        "name": folder.name,
+        "min_access_level": folder.min_access_level,
+        "authority_weight": folder.authority_weight,
+        "mirror_drive_acl": folder.mirror_drive_acl,
+        "sync_enabled": folder.sync_enabled,
+    }
+
+
+@router.delete("/drive/folders/{folder_id}")
+async def delete_drive_folder(
+    folder_id: UUID,
+    auth: AuthContext = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    folder = (await db.execute(select(DriveFolder).where(DriveFolder.id == folder_id))).scalar_one_or_none()
+    if folder is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Pasta não encontrada.")
+
+    folder_name = folder.name
+    await db.delete(folder)
+    _log_admin_action(db, auth, "drive_folder_deleted", str(folder_id), {"name": folder_name})
+    await db.commit()
+    return {"ok": True}
 
 
 # --- Aba 3: Cotas & Motores ---
