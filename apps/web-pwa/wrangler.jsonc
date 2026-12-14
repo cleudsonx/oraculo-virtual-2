@@ -5,6 +5,9 @@
   "compatibility_flags": ["nodejs_compat"],
   "main": "./worker.ts",
   "workers_dev": true,
+  "routes": [
+    { "pattern": "oraculo.shapelab.ia.br", "custom_domain": true }
+  ],
   "assets": {
     "directory": "dist/client",
     "html_handling": "none",
