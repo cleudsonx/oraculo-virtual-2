@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.db.models import DocumentChunk, DriveFolder, Role, User
+from app.db.models import DocumentChunk, DriveFolder, GraphConcept, GraphDocumentConcept, GraphEdge, Role, User
 from app.services import ingestion as ingestion_svc
 from app.services.ingestion import extract_text_segments_with_meta, normalize_drive_folder_ref
 
@@ -317,3 +317,42 @@ async def test_sync_drive_folder_global_md5_dedup_across_nested_folders(
     assert captured_md5_maps[0].get("drive-file-shared-1") == "abc123md5"
     assert res["skipped"] == 1
     assert res["indexed"] == 0
+
+
+@pytest.mark.asyncio
+async def test_auto_graph_concept_extraction_without_glossary(db_session: AsyncSession) -> None:
+    folder = DriveFolder(
+        drive_folder_id="local:graph-auto",
+        name="Acervo Doutrinario",
+        min_access_level=10,
+        authority_weight=3,
+    )
+    db_session.add(folder)
+    await db_session.commit()
+
+    sample_text = (
+        "Na doutrina do Vale do Amanhecer transmitida por Tia Neiva, o trabalho de Sol Simétrico "
+        "e as forças de Pai Seta Branca orientam os médiuns em sua jornada espiritual. "
+        "Estudos sobre Sol Simétrico e Tia Neiva fortalecem a união no Vale do Amanhecer."
+    ).encode("utf-8")
+
+    res = await ingestion_svc.ingest_bytes_into_folder(
+        db=db_session,
+        folder=folder,
+        drive_file_id="doc-graph-1",
+        title="Carta do Sol Simétrico.txt",
+        mime_type="text/plain",
+        data=sample_text,
+        settings=get_settings(),
+    )
+    assert res["status"] == "indexed"
+
+    concepts = (await db_session.execute(select(GraphConcept))).scalars().all()
+    concept_names = {c.name for c in concepts}
+    assert "Sol Simétrico" in concept_names
+    assert "Tia Neiva" in concept_names
+
+    links = (await db_session.execute(select(GraphDocumentConcept))).scalars().all()
+    edges = (await db_session.execute(select(GraphEdge))).scalars().all()
+    assert len(links) >= 2
+    assert len(edges) >= 1

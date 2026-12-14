@@ -38,6 +38,7 @@ from app.rag.retriever import retrieve_hybrid
 from app.services.ingestion import (
     ingest_bytes_into_folder,
     normalize_drive_folder_ref,
+    rebuild_knowledge_graph,
     sync_drive_folder,
 )
 
@@ -933,6 +934,18 @@ async def run_regression_suite(
     _log_admin_action(db, auth, "regression_run", f"{len(results)} cases")
     await db.commit()
     return {"ran": len(results), "results": results}
+
+
+@router.post("/graph/rebuild")
+async def admin_rebuild_graph(
+    auth: AuthContext = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Reconstrói os conceitos e conexões do Grafo Vivo a partir dos documentos indexados."""
+    stats = await rebuild_knowledge_graph(db)
+    _log_admin_action(db, auth, "graph_rebuilt", "knowledge_graph", stats)
+    await db.commit()
+    return stats
 
 
 # --- Aba 5: White-Label & Políticas ---

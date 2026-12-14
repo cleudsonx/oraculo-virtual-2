@@ -335,6 +335,104 @@ def _try_upload_r2(
     return key
 
 
+_GRAPH_STOPWORDS = {
+    "sobre", "entre", "para", "como", "mais", "menos", "pela", "pelo", "pelos", "pelas",
+    "esta", "este", "esse", "essa", "isso", "isto", "aquele", "aquela", "muito", "muita",
+    "todos", "todas", "cada", "onde", "quando", "porque", "assim", "entao", "então",
+    "ainda", "tambem", "também", "mesmo", "mesma", "forma", "parte", "texto", "carta",
+    "cartas", "abertas", "indice", "índice", "capitulo", "capítulo", "pagina", "página",
+    "livro", "leis", "documento", "anexo", "folha", "suplemento", "atual", "complemento",
+    "nosso", "nossa", "seu", "sua", "seus", "suas", "dele", "dela", "foram", "seria",
+    "estava", "estao", "estão", "tinha", "temos", "podem", "pode", "deve", "sendo",
+    "atraves", "através", "durante", "antes", "depois", "agora", "sempre", "nunca",
+    "imagem", "trecho",
+}
+
+_PT_LOWER_CONNECTORS = {"de", "da", "do", "das", "dos", "e"}
+
+
+def _extract_auto_concepts(
+    title: str, full_text: str, max_concepts: int = 8
+) -> list[tuple[str, str]]:
+    """Extrai conceitos-chave compostos e termos recorrentes para popular o Grafo Vivo."""
+    from collections import Counter
+
+    sample = f"{title}\n{full_text[:12000]}"
+    # Expressões compostas capitalizadas (2 a 3 palavras significativas)
+    phrase_pattern = re.compile(
+        r"\b([A-ZÁÉÍÓÚÂÊÔÃÕÇ][a-záéíóúâêôãõç]{2,}(?:\s+(?:de|da|do|das|dos)\s+|\s+)[A-ZÁÉÍÓÚÂÊÔÃÕÇ][a-záéíóúâêôãõç]{2,}(?:\s+[A-ZÁÉÍÓÚÂÊÔÃÕÇ][a-záéíóúâêôãõç]{2,})?)\b"
+    )
+    phrase_counts: Counter[str] = Counter()
+    for match in phrase_pattern.findall(sample):
+        clean = " ".join(match.split())
+        words = [w.casefold() for w in clean.split() if w.casefold() not in _PT_LOWER_CONNECTORS]
+        if len(words) < 2 or any(w in _GRAPH_STOPWORDS for w in words):
+            continue
+        phrase_counts[clean] += 1
+
+    chosen: list[tuple[str, str]] = []
+    seen_lower: set[str] = set()
+    for phrase, _ in phrase_counts.most_common(max_concepts):
+        key = phrase.casefold()
+        if key not in seen_lower:
+            seen_lower.add(key)
+            chosen.append((phrase, "Conceito extraído automaticamente do acervo."))
+
+    if len(chosen) < 4:
+        word_counts: Counter[str] = Counter()
+        for raw_w in re.findall(r"\b[A-Za-zÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç]{5,}\b", full_text[:15000]):
+            lw = raw_w.casefold()
+            if lw in _GRAPH_STOPWORDS or lw in seen_lower:
+                continue
+            word_counts[lw] += 1
+        for lw, cnt in word_counts.most_common(max_concepts * 2):
+            if cnt < 2:
+                break
+            display = lw.capitalize()
+            if lw not in seen_lower:
+                seen_lower.add(lw)
+                chosen.append((display, "Termo recorrente identificado no acervo."))
+            if len(chosen) >= max_concepts:
+                break
+
+    return chosen[:max_concepts]
+
+
+async def _upsert_doc_concept(
+    db: AsyncSession,
+    document: Document,
+    name: str,
+    category: str,
+    summary: str | None,
+    relevance: float,
+) -> GraphConcept:
+    concept = (
+        await db.execute(select(GraphConcept).where(GraphConcept.name == name))
+    ).scalar_one_or_none()
+    if concept is None:
+        concept = GraphConcept(name=name, category=category, summary=summary)
+        db.add(concept)
+        await db.flush()
+
+    existing_link = (
+        await db.execute(
+            select(GraphDocumentConcept).where(
+                GraphDocumentConcept.concept_id == concept.id,
+                GraphDocumentConcept.document_id == document.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing_link is None:
+        db.add(
+            GraphDocumentConcept(
+                concept_id=concept.id,
+                document_id=document.id,
+                relevance=relevance,
+            )
+        )
+    return concept
+
+
 async def _update_graph_from_glossary(
     db: AsyncSession,
     document: Document,
@@ -343,45 +441,28 @@ async def _update_graph_from_glossary(
     terms = (
         await db.execute(select(GlossaryTerm).where(GlossaryTerm.active.is_(True)))
     ).scalars().all()
-    if not terms:
-        return
 
     norm_text = full_text.casefold()
     matched_concepts: list[GraphConcept] = []
+    seen_ids: set[Any] = set()
+
     for term in terms:
         candidates = [term.canonical_term, *(term.variants or [])]
         if any(c.casefold() in norm_text for c in candidates if c):
-            concept = (
-                await db.execute(
-                    select(GraphConcept).where(GraphConcept.name == term.canonical_term)
-                )
-            ).scalar_one_or_none()
-            if concept is None:
-                concept = GraphConcept(
-                    name=term.canonical_term,
-                    category="glossario",
-                    summary=term.definition,
-                )
-                db.add(concept)
-                await db.flush()
-            matched_concepts.append(concept)
+            concept = await _upsert_doc_concept(
+                db, document, term.canonical_term, "glossario", term.definition, 0.900
+            )
+            if concept.id not in seen_ids:
+                seen_ids.add(concept.id)
+                matched_concepts.append(concept)
 
-            existing_link = (
-                await db.execute(
-                    select(GraphDocumentConcept).where(
-                        GraphDocumentConcept.concept_id == concept.id,
-                        GraphDocumentConcept.document_id == document.id,
-                    )
-                )
-            ).scalar_one_or_none()
-            if existing_link is None:
-                db.add(
-                    GraphDocumentConcept(
-                        concept_id=concept.id,
-                        document_id=document.id,
-                        relevance=0.900,
-                    )
-                )
+    for auto_name, auto_summary in _extract_auto_concepts(document.title, full_text):
+        concept = await _upsert_doc_concept(
+            db, document, auto_name, "conceito", auto_summary, 0.780
+        )
+        if concept.id not in seen_ids:
+            seen_ids.add(concept.id)
+            matched_concepts.append(concept)
 
     for c1, c2 in combinations(matched_concepts, 2):
         src, dst = (c1.id, c2.id) if str(c1.id) < str(c2.id) else (c2.id, c1.id)
@@ -397,6 +478,38 @@ async def _update_graph_from_glossary(
             db.add(GraphEdge(source_concept_id=src, target_concept_id=dst, cooccurrence_weight=1))
         else:
             edge.cooccurrence_weight += 1
+
+
+async def rebuild_knowledge_graph(db: AsyncSession) -> dict[str, int]:
+    """Reconstrói nós e arestas do Grafo Vivo a partir de todos os documentos indexados."""
+    from sqlalchemy import func
+
+    docs = (
+        await db.execute(select(Document).where(Document.ingestion_status == "indexed"))
+    ).scalars().all()
+
+    processed = 0
+    for doc in docs:
+        chunk_texts = (
+            await db.execute(
+                select(DocumentChunk.content)
+                .where(DocumentChunk.document_id == doc.id)
+                .order_by(DocumentChunk.chunk_index.asc())
+            )
+        ).scalars().all()
+        if not chunk_texts:
+            continue
+        await _update_graph_from_glossary(db, doc, "\n\n".join(chunk_texts))
+        processed += 1
+
+    await db.commit()
+    concepts_count = (await db.execute(select(func.count(GraphConcept.id)))).scalar_one()
+    edges_count = (await db.execute(select(func.count(GraphEdge.source_concept_id)))).scalar_one()
+    return {
+        "documents_processed": processed,
+        "concepts": int(concepts_count or 0),
+        "edges": int(edges_count or 0),
+    }
 
 
 async def ingest_bytes_into_folder(
