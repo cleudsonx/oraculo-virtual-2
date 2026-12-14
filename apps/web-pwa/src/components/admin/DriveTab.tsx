@@ -279,9 +279,18 @@ export function DriveTab({ token }: { token: string }) {
       if (!res.ok) {
         throw new Error(data.detail ?? "Falha ao sincronizar pasta.");
       }
-      setFeedback(
-        `Sync "${folder.name}": ${data.indexed ?? 0} indexado(s), ${data.skipped ?? 0} sem alterações, ${data.errors ?? 0} erro(s).`
-      );
+      const parts = [
+        `${data.indexed ?? 0} indexado(s)`,
+        ...(data.ocr_used ? [`${data.ocr_used} via OCR`] : []),
+        `${data.skipped ?? 0} sem alterações`,
+        `${data.errors ?? 0} erro(s)`,
+        ...(data.unsupported ? [`${data.unsupported} formato(s) ignorado(s)`] : []),
+      ];
+      const pendingNote =
+        data.pending && data.pending > 0
+          ? ` • ${data.pending} pendente(s) no próximo lote (clique novamente em "Sincronizar Agora").`
+          : ".";
+      setFeedback(`Sync "${folder.name}": ${parts.join(", ")}${pendingNote}`);
       await loadFolders();
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : "Erro ao sincronizar pasta.");
@@ -302,7 +311,32 @@ export function DriveTab({ token }: { token: string }) {
       if (!res.ok) {
         throw new Error(data.detail ?? "Falha no sync geral.");
       }
-      setFeedback(`Sincronização geral concluída em ${data.synced_folders ?? 0} pasta(s).`);
+      const results = Array.isArray(data.results) ? data.results : [];
+      let totalIndexed = 0;
+      let totalOcr = 0;
+      let totalErrors = 0;
+      let totalPending = 0;
+      const folderErrors: string[] = [];
+      for (const r of results) {
+        if (r?.error) {
+          folderErrors.push(`${r.folder_name ?? "Pasta"}: ${r.error}`);
+        } else {
+          totalIndexed += Number(r?.indexed ?? 0);
+          totalOcr += Number(r?.ocr_used ?? 0);
+          totalErrors += Number(r?.errors ?? 0);
+          totalPending += Number(r?.pending ?? 0);
+        }
+      }
+      const summaryParts = [
+        `${totalIndexed} indexado(s)`,
+        ...(totalOcr > 0 ? [`${totalOcr} via OCR`] : []),
+        `${totalErrors} erro(s)`,
+        ...(totalPending > 0 ? [`${totalPending} pendente(s)`] : []),
+      ];
+      const errNote = folderErrors.length > 0 ? ` | Alertas: ${folderErrors.join(" ; ")}` : "";
+      setFeedback(
+        `Sync geral (${data.synced_folders ?? results.length} pasta(s)): ${summaryParts.join(", ")}.${errNote}`
+      );
       await loadFolders();
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : "Erro no sync geral.");
@@ -370,7 +404,7 @@ export function DriveTab({ token }: { token: string }) {
       <input
         ref={uploadInputRef}
         type="file"
-        accept=".pdf,.docx,.md,.txt"
+        accept=".pdf,.docx,.md,.txt,.jpg,.jpeg,.png,.webp"
         onChange={handleFileSelected}
         className="hidden"
       />
@@ -772,7 +806,7 @@ export function DriveTab({ token }: { token: string }) {
                         className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-bg-primary px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/10 disabled:opacity-50"
                       >
                         <Upload className="h-3 w-3" />
-                        {isUploading ? "Enviando..." : "Upload PDF/DOCX/MD"}
+                        {isUploading ? "Enviando..." : "Upload PDF/DOCX/IMG"}
                       </button>
 
                       <button

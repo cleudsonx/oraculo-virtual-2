@@ -496,6 +496,11 @@ async def sync_single_drive_folder(
 
     try:
         result = await sync_drive_folder(db=db, folder=folder, settings=settings)
+    except PermissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        ) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,

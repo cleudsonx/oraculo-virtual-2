@@ -16,7 +16,8 @@ RUN pip install --no-cache-dir --upgrade pip \
 
 # Pré-aquece os pesos ONNX no build da imagem para cold-start rápido no Cloud Run
 RUN python -c "from fastembed import TextEmbedding; TextEmbedding(model_name='sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2')" \
-    && python -c "from fastembed.rerank.cross_encoder import TextCrossEncoder; TextCrossEncoder(model_name='Xenova/ms-marco-MiniLM-L-6-v2')"
+    && python -c "from fastembed.rerank.cross_encoder import TextCrossEncoder; TextCrossEncoder(model_name='Xenova/ms-marco-MiniLM-L-6-v2')" \
+    && python -c "from rapidocr_onnxruntime import RapidOCR; RapidOCR()"
 
 # === Stage 2: Runtime Non-Root ===
 FROM python:3.12-slim AS runtime
@@ -26,7 +27,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     FASTEMBED_CACHE_PATH=/opt/onnx_cache \
     PORT=8000
 
-RUN useradd --create-home --shell /bin/bash appuser
+RUN apt-get update && apt-get install -y --no-install-recommends libglib2.0-0 libgomp1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --shell /bin/bash appuser
 
 WORKDIR /app
 

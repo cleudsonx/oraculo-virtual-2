@@ -1,3 +1,4 @@
+import fitz
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
@@ -5,7 +6,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.db.models import DocumentChunk, DriveFolder, Role, User
-from app.services.ingestion import normalize_drive_folder_ref
+from app.services import ingestion as ingestion_svc
+from app.services.ingestion import extract_text_segments_with_meta, normalize_drive_folder_ref
 
 
 def test_normalize_drive_folder_ref_extracts_id_and_resource_key() -> None:
@@ -92,3 +94,116 @@ async def test_admin_sync_upload_and_internal_cron(
         assert ok_cron.json()["synced_folders"] == 1
     finally:
         get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_image_upload_ocr_and_pdf_fallback(
+    client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    admin_role = (await db_session.execute(select(Role).where(Role.slug == "admin"))).scalar_one()
+    db_session.add(
+        User(
+            firebase_uid="uid-adm-ocr",
+            email="adm-ocr@exemplo.com",
+            role_id=admin_role.id,
+            status="active",
+        )
+    )
+    await db_session.commit()
+    admin_headers = {"Authorization": "Bearer test:uid-adm-ocr:adm-ocr@exemplo.com"}
+
+    created = await client.post(
+        "/v1/admin/drive/folders",
+        headers=admin_headers,
+        json={
+            "drive_folder_id": "local:cartas-ocr",
+            "name": "Cartas Digitalizadas",
+            "min_access_level": 10,
+            "authority_weight": 3,
+        },
+    )
+    assert created.status_code == 201
+    folder_uuid = created.json()["id"]
+
+    # 1. Mock OCR para imagem JPEG
+    ocr_calls: list[bytes] = []
+
+    def fake_ocr(img_bytes: bytes) -> str:
+        ocr_calls.append(img_bytes)
+        return "Carta Aberta número 002 - Estudo doutrinário digitalizado."
+
+    monkeypatch.setattr(ingestion_svc, "_ocr_image_bytes", fake_ocr)
+
+    up_img = await client.post(
+        f"/v1/admin/drive/folders/{folder_uuid}/upload",
+        headers=admin_headers,
+        files={"file": ("carta_002.jpg", b"\xff\xd8\xff\xe0fake-jpeg", "image/jpeg")},
+    )
+    assert up_img.status_code == 201
+    body = up_img.json()
+    assert body["status"] == "indexed"
+    assert body["used_ocr"] is True
+    assert body["chunks"] >= 1
+    assert len(ocr_calls) == 1
+
+    chunks = (
+        await db_session.execute(
+            select(DocumentChunk).where(DocumentChunk.citation_label == "Imagem (OCR)")
+        )
+    ).scalars().all()
+    assert len(chunks) >= 1
+
+    # 2. PDF sem texto selecionável aciona fallback OCR -> Pág. 1 (OCR)
+    pdf_doc = fitz.open()
+    pdf_doc.new_page()
+    pdf_bytes = pdf_doc.tobytes()
+    pdf_doc.close()
+
+    segs, used_ocr = extract_text_segments_with_meta("livro_scan.pdf", "application/pdf", pdf_bytes)
+    assert used_ocr is True
+    assert len(segs) == 1
+    assert segs[0][0] == "Pág. 1 (OCR)"
+    assert "Estudo doutrinário digitalizado" in segs[0][1]
+    assert len(ocr_calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_sync_drive_folder_permission_error_returns_403(
+    client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    admin_role = (await db_session.execute(select(Role).where(Role.slug == "admin"))).scalar_one()
+    db_session.add(
+        User(
+            firebase_uid="uid-adm-perm",
+            email="adm-perm@exemplo.com",
+            role_id=admin_role.id,
+            status="active",
+        )
+    )
+    await db_session.commit()
+    admin_headers = {"Authorization": "Bearer test:uid-adm-perm:adm-perm@exemplo.com"}
+
+    created = await client.post(
+        "/v1/admin/drive/folders",
+        headers=admin_headers,
+        json={
+            "drive_folder_id": "1pOGBIaE--_8_A1xB7rGuDogy295JIg2x",
+            "name": "Pasta Privada",
+            "min_access_level": 100,
+            "authority_weight": 3,
+        },
+    )
+    assert created.status_code == 201
+    folder_uuid = created.json()["id"]
+
+    async def fake_sync_perm_error(*args, **kwargs):
+        raise PermissionError(
+            "Pasta '1pOGBIaE--_8_A1xB7rGuDogy295JIg2x' inacessível no Google Drive (HTTP 404). "
+            "Compartilhe a pasta como Leitor com oraculo-drive-sync@acervo-vivo-ia.iam.gserviceaccount.com e tente novamente."
+        )
+
+    monkeypatch.setattr("app.api.v1.admin.sync_drive_folder", fake_sync_perm_error)
+
+    resp = await client.post(f"/v1/admin/drive/folders/{folder_uuid}/sync", headers=admin_headers)
+    assert resp.status_code == 403
+    assert "oraculo-drive-sync@acervo-vivo-ia.iam.gserviceaccount.com" in resp.json()["detail"]

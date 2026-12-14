@@ -31,12 +31,60 @@ SUPPORTED_EXPORT_MIME = {
     "application/vnd.google-apps.document": ("text/plain", ".txt"),
 }
 
+SUPPORTED_IMAGE_MIMES = {
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/tiff",
+}
+
+SUPPORTED_IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff")
+
 SUPPORTED_BINARY_MIMES = {
     "application/pdf",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "text/plain",
     "text/markdown",
+    *SUPPORTED_IMAGE_MIMES,
 }
+
+_OCR_ENGINE: Any = None
+_OCR_INIT_FAILED = False
+
+
+def _get_ocr_engine() -> Any:
+    """Inicializa singleton lazy do RapidOCR (ONNX CPU) sem bloquear ambientes sem modelo."""
+    global _OCR_ENGINE, _OCR_INIT_FAILED
+    if _OCR_INIT_FAILED:
+        return None
+    if _OCR_ENGINE is None:
+        try:
+            from rapidocr_onnxruntime import RapidOCR
+
+            _OCR_ENGINE = RapidOCR()
+        except Exception:
+            _OCR_INIT_FAILED = True
+            return None
+    return _OCR_ENGINE
+
+
+def _ocr_image_bytes(image_bytes: bytes) -> str:
+    """Executa OCR em imagem em memória e retorna linhas concatenadas."""
+    engine = _get_ocr_engine()
+    if engine is None or not image_bytes:
+        return ""
+    try:
+        result, _ = engine(image_bytes)
+    except Exception:
+        return ""
+    if not result:
+        return ""
+    lines = [
+        str(item[1]).strip()
+        for item in result
+        if isinstance(item, (list, tuple)) and len(item) >= 2 and str(item[1]).strip()
+    ]
+    return "\n".join(lines).strip()
 
 
 def normalize_drive_folder_ref(raw: str) -> tuple[str, str | None]:
@@ -69,20 +117,42 @@ def _split_words(text: str, max_words: int) -> list[str]:
     return [" ".join(words[i : i + max_words]) for i in range(0, len(words), max_words)]
 
 
-def extract_text_segments(filename: str, mime_type: str, data: bytes) -> list[tuple[str, str]]:
-    """Extrai segmentos `(citation_label, text)` de PDF, DOCX, MD ou TXT."""
+def extract_text_segments_with_meta(
+    filename: str, mime_type: str, data: bytes
+) -> tuple[list[tuple[str, str]], bool]:
+    """Extrai segmentos `(citation_label, text)` com fallback OCR e indica `used_ocr`."""
     lower_name = filename.casefold()
     segments: list[tuple[str, str]] = []
+    used_ocr = False
 
     if mime_type == "application/pdf" or lower_name.endswith(".pdf"):
         import fitz
 
+        ocr_pages = 0
         with fitz.open(stream=data, filetype="pdf") as pdf:
             for idx, page in enumerate(pdf):
                 txt = page.get_text("text").strip()
+                if len(txt) >= 25:
+                    segments.append((f"Pág. {idx + 1}", txt))
+                    continue
+                if ocr_pages < 25:
+                    ocr_pages += 1
+                    png_bytes = page.get_pixmap(dpi=180).tobytes("png")
+                    ocr_txt = _ocr_image_bytes(png_bytes)
+                    if ocr_txt:
+                        segments.append((f"Pág. {idx + 1} (OCR)", ocr_txt))
+                        used_ocr = True
+                        continue
                 if txt:
                     segments.append((f"Pág. {idx + 1}", txt))
-        return segments
+        return segments, used_ocr
+
+    if mime_type in SUPPORTED_IMAGE_MIMES or lower_name.endswith(SUPPORTED_IMAGE_EXTS):
+        ocr_txt = _ocr_image_bytes(data)
+        if ocr_txt:
+            segments.append(("Imagem (OCR)", ocr_txt))
+            used_ocr = True
+        return segments, used_ocr
 
     if (
         mime_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -95,14 +165,20 @@ def extract_text_segments(filename: str, mime_type: str, data: bytes) -> list[tu
         if paragraphs:
             joined = "\n\n".join(paragraphs)
             segments.append(("Documento DOCX", joined))
-        return segments
+        return segments, used_ocr
 
     if mime_type.startswith("text/") or lower_name.endswith((".md", ".txt", ".markdown")):
         decoded = data.decode("utf-8", errors="replace").strip()
         if decoded:
             segments.append(("Texto", decoded))
-        return segments
+        return segments, used_ocr
 
+    return segments, used_ocr
+
+
+def extract_text_segments(filename: str, mime_type: str, data: bytes) -> list[tuple[str, str]]:
+    """Extrai segmentos `(citation_label, text)` de PDF, imagem (OCR), DOCX, MD ou TXT."""
+    segments, _ = extract_text_segments_with_meta(filename, mime_type, data)
     return segments
 
 
@@ -232,9 +308,11 @@ async def ingest_bytes_into_folder(
     ).scalar_one_or_none()
 
     if doc is not None and doc.file_hash == file_hash and doc.ingestion_status == "indexed":
-        return {"status": "skipped", "document_id": str(doc.id), "title": title}
+        return {"status": "skipped", "document_id": str(doc.id), "title": title, "used_ocr": False}
 
-    segments = await asyncio.to_thread(extract_text_segments, title, mime_type, data)
+    segments, used_ocr = await asyncio.to_thread(
+        extract_text_segments_with_meta, title, mime_type, data
+    )
     if not segments:
         if doc is None:
             doc = Document(
@@ -246,7 +324,7 @@ async def ingest_bytes_into_folder(
                 authority_weight=folder.authority_weight,
                 drive_web_url=drive_web_url,
                 ingestion_status="error",
-                error_message="Nenhum texto extraível encontrado (PDF escaneado ou formato não suportado).",
+                error_message="Nenhum texto extraível encontrado (imagem ilegível ou formato não suportado).",
                 metadata_={"md5_checksum": md5_checksum} if md5_checksum else {},
             )
             db.add(doc)
@@ -256,7 +334,7 @@ async def ingest_bytes_into_folder(
             doc.updated_at = datetime.now(timezone.utc)
         await db.commit()
         await db.refresh(doc)
-        return {"status": "error", "document_id": str(doc.id), "title": title}
+        return {"status": "error", "document_id": str(doc.id), "title": title, "used_ocr": False}
 
     full_text = "\n\n".join(txt for _, txt in segments)
     doc_year = _extract_year(title, full_text)
@@ -268,6 +346,10 @@ async def ingest_bytes_into_folder(
         mime_type,
         data,
     )
+
+    base_meta: dict[str, Any] = {"used_ocr": used_ocr}
+    if md5_checksum:
+        base_meta["md5_checksum"] = md5_checksum
 
     if doc is None:
         doc = Document(
@@ -281,7 +363,7 @@ async def ingest_bytes_into_folder(
             r2_object_key=r2_key,
             drive_web_url=drive_web_url,
             ingestion_status="processing",
-            metadata_={"md5_checksum": md5_checksum} if md5_checksum else {},
+            metadata_=base_meta,
         )
         db.add(doc)
         await db.flush()
@@ -299,8 +381,7 @@ async def ingest_bytes_into_folder(
         doc.error_message = None
         doc.ingestion_status = "processing"
         doc.updated_at = datetime.now(timezone.utc)
-        if md5_checksum:
-            doc.metadata_ = {**(doc.metadata_ or {}), "md5_checksum": md5_checksum}
+        doc.metadata_ = {**(doc.metadata_ or {}), **base_meta}
         await db.execute(delete(DocumentChunk).where(DocumentChunk.document_id == doc.id))
 
     raw_chunks: list[tuple[str, str, str]] = []
@@ -340,6 +421,7 @@ async def ingest_bytes_into_folder(
         "document_id": str(doc.id),
         "title": doc.title,
         "chunks": len(raw_chunks),
+        "used_ocr": used_ocr,
     }
 
 
@@ -348,13 +430,16 @@ def _list_and_download_drive_files_sync(
     root_folder_id: str,
     resource_key: str | None,
     existing_md5_by_file_id: dict[str, str],
-    max_files: int = 100,
-) -> list[dict[str, Any]]:
+    max_files: int = 200,
+    max_new_files: int = 12,
+) -> dict[str, Any]:
     from google.oauth2 import service_account
     from googleapiclient.discovery import build
+    from googleapiclient.errors import HttpError
     from googleapiclient.http import MediaIoBaseDownload
 
     info = json.loads(base64.b64decode(credentials_b64).decode("utf-8"))
+    service_email = info.get("client_email", "service-account")
     creds = service_account.Credentials.from_service_account_info(
         info,
         scopes=["https://www.googleapis.com/auth/drive.readonly"],
@@ -365,8 +450,33 @@ def _list_and_download_drive_files_sync(
     if resource_key:
         extra_headers["X-Goog-Drive-Resource-Keys"] = f"{root_folder_id}/{resource_key}"
 
+    try:
+        root_req = service.files().get(
+            fileId=root_folder_id,
+            fields="id, name, mimeType, shortcutDetails(targetId, targetMimeType)",
+            supportsAllDrives=True,
+        )
+        if extra_headers:
+            root_req.headers.update(extra_headers)
+        root_meta = root_req.execute()
+    except HttpError as exc:
+        code = getattr(exc.resp, "status", None)
+        if code in (403, 404):
+            raise PermissionError(
+                f"Pasta '{root_folder_id}' inacessível no Google Drive (HTTP {code}). "
+                f"Compartilhe a pasta como Leitor com {service_email} e tente novamente."
+            ) from exc
+        raise
+
+    effective_root_id = root_meta.get("id", root_folder_id)
+    if root_meta.get("mimeType") == "application/vnd.google-apps.shortcut":
+        sd = root_meta.get("shortcutDetails") or {}
+        if sd.get("targetId"):
+            effective_root_id = sd["targetId"]
+
     discovered: list[dict[str, Any]] = []
-    queue: list[tuple[str, int]] = [(root_folder_id, 0)]
+    unsupported_count = 0
+    queue: list[tuple[str, int]] = [(effective_root_id, 0)]
     visited: set[str] = set()
 
     while queue and len(discovered) < max_files:
@@ -379,7 +489,7 @@ def _list_and_download_drive_files_sync(
         while len(discovered) < max_files:
             req = service.files().list(
                 q=f"'{curr_folder}' in parents and trashed = false",
-                fields="nextPageToken, files(id, name, mimeType, md5Checksum, webViewLink, size)",
+                fields="nextPageToken, files(id, name, mimeType, md5Checksum, webViewLink, size, shortcutDetails(targetId, targetMimeType))",
                 pageSize=50,
                 pageToken=page_token,
                 supportsAllDrives=True,
@@ -391,14 +501,25 @@ def _list_and_download_drive_files_sync(
 
             for item in resp.get("files", []):
                 mime = item.get("mimeType", "")
+                fid = item["id"]
+                if mime == "application/vnd.google-apps.shortcut":
+                    sd = item.get("shortcutDetails") or {}
+                    target_id = sd.get("targetId")
+                    target_mime = sd.get("targetMimeType", "")
+                    if not target_id:
+                        continue
+                    mime = target_mime
+                    fid = target_id
+
                 if mime == "application/vnd.google-apps.folder":
-                    queue.append((item["id"], depth + 1))
+                    queue.append((fid, depth + 1))
                     continue
 
                 if mime not in SUPPORTED_EXPORT_MIME and mime not in SUPPORTED_BINARY_MIMES:
+                    unsupported_count += 1
                     continue
 
-                discovered.append(item)
+                discovered.append({**item, "id": fid, "mimeType": mime})
                 if len(discovered) >= max_files:
                     break
 
@@ -407,12 +528,18 @@ def _list_and_download_drive_files_sync(
                 break
 
     payloads: list[dict[str, Any]] = []
+    new_downloaded = 0
+    pending_count = 0
     for item in discovered:
         fid = item["id"]
         mime = item.get("mimeType", "")
         md5 = item.get("md5Checksum")
         if md5 and existing_md5_by_file_id.get(fid) == md5:
             payloads.append({"id": fid, "name": item["name"], "skipped_md5": True})
+            continue
+
+        if new_downloaded >= max_new_files:
+            pending_count += 1
             continue
 
         buf = io.BytesIO()
@@ -432,6 +559,7 @@ def _list_and_download_drive_files_sync(
         while not done:
             _, done = downloader.next_chunk()
 
+        new_downloaded += 1
         payloads.append(
             {
                 "id": fid,
@@ -444,7 +572,11 @@ def _list_and_download_drive_files_sync(
             }
         )
 
-    return payloads
+    return {
+        "items": payloads,
+        "unsupported": unsupported_count,
+        "pending": pending_count,
+    }
 
 
 async def sync_drive_folder(
@@ -474,8 +606,11 @@ async def sync_drive_folder(
             "folder_name": folder.name,
             "scanned": 1,
             "indexed": 1 if res["status"] == "indexed" else 0,
+            "ocr_used": 1 if res.get("used_ocr") else 0,
             "skipped": 1 if res["status"] == "skipped" else 0,
             "errors": 1 if res["status"] == "error" else 0,
+            "unsupported": 0,
+            "pending": 0,
         }
 
     if folder.drive_folder_id.startswith("local:"):
@@ -484,8 +619,11 @@ async def sync_drive_folder(
             "folder_name": folder.name,
             "scanned": 0,
             "indexed": 0,
+            "ocr_used": 0,
             "skipped": 0,
             "errors": 0,
+            "unsupported": 0,
+            "pending": 0,
             "detail": "Pasta local usa upload direto ou ingest_local.py.",
         }
 
@@ -504,15 +642,19 @@ async def sync_drive_folder(
         if d.ingestion_status == "indexed" and d.metadata_ and d.metadata_.get("md5_checksum")
     }
 
-    items = await asyncio.to_thread(
+    scan_result = await asyncio.to_thread(
         _list_and_download_drive_files_sync,
         settings.GOOGLE_DRIVE_CREDENTIALS_JSON_B64,
         clean_id,
         effective_rk,
         md5_map,
     )
+    items = scan_result["items"]
+    unsupported = int(scan_result.get("unsupported", 0))
+    pending = int(scan_result.get("pending", 0))
 
     indexed = 0
+    ocr_used = 0
     skipped = 0
     errors = 0
     for item in items:
@@ -532,6 +674,8 @@ async def sync_drive_folder(
         )
         if res["status"] == "indexed":
             indexed += 1
+            if res.get("used_ocr"):
+                ocr_used += 1
         elif res["status"] == "skipped":
             skipped += 1
         else:
@@ -545,6 +689,9 @@ async def sync_drive_folder(
         "folder_name": folder.name,
         "scanned": len(items),
         "indexed": indexed,
+        "ocr_used": ocr_used,
         "skipped": skipped,
         "errors": errors,
+        "unsupported": unsupported,
+        "pending": pending,
     }
