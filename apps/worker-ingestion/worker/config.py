@@ -34,7 +34,10 @@ class WorkerSettings:
             r2_access_key_id=os.getenv("R2_ACCESS_KEY_ID", ""),
             r2_secret_access_key=os.getenv("R2_SECRET_ACCESS_KEY", ""),
             r2_bucket_name=os.getenv("R2_BUCKET_NAME", "acervo-vivo-media"),
-            embedding_model=os.getenv("FASTEMBED_MODEL", "intfloat/multilingual-e5-small"),
+            embedding_model=os.getenv(
+                "FASTEMBED_MODEL",
+                "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+            ),
             whisper_model=os.getenv("WHISPER_MODEL", "small"),
             google_drive_credentials_json_b64=os.getenv(
                 "GOOGLE_DRIVE_CREDENTIALS_JSON_B64", ""

@@ -38,12 +38,7 @@ jobs:
       - name: Build & Push Docker Image
         run: |
           gcloud builds submit apps/api-orchestrator \
-            --config=- <<'EOF'
-          steps:
-            - name: 'gcr.io/cloud-builders/docker'
-              args: ['build', '-f', '../../infra/Dockerfile.api', '-t', 'gcr.io/${{ vars.GCP_PROJECT_ID }}/acervo-vivo-api:${{ github.sha }}', '.']
-          images: ['gcr.io/${{ vars.GCP_PROJECT_ID }}/acervo-vivo-api:${{ github.sha }}']
-          EOF
+            --tag gcr.io/${{ vars.GCP_PROJECT_ID }}/acervo-vivo-api:${{ github.sha }}
       - name: Deploy Cloud Run (1-2 GiB RAM, 2 vCPU, workers=1)
         run: |
           gcloud run deploy acervo-vivo-api \

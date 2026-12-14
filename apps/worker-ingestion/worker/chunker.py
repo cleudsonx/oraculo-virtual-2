@@ -10,7 +10,7 @@ from typing import Any
 from worker.extractors import ExtractedSegment
 
 EMBEDDING_DIMENSION = 384
-DEFAULT_EMBEDDING_MODEL = "intfloat/multilingual-e5-small"
+DEFAULT_EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 
 
 @dataclass

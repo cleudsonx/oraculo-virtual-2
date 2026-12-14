@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     FIREBASE_PROJECT_ID: str = ""
     FIREBASE_SERVICE_ACCOUNT_JSON_B64: str = ""
 
-    FASTEMBED_MODEL: str = "intfloat/multilingual-e5-small"
+    FASTEMBED_MODEL: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
     EMBEDDING_DIM: int = 384
     RERANKER_ONNX_MODEL: str = "Xenova/ms-marco-MiniLM-L-6-v2"
     SEMANTIC_CACHE_THRESHOLD: float = 0.94
