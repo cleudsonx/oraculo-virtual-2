@@ -12,7 +12,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends build-essential
 
 COPY pyproject.toml ./
 RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir . "fastembed>=0.5.0,<1.0.0"
+    && pip install --no-cache-dir . "fastembed>=0.5.0,<1.0.0" \
+    && pip uninstall -y opencv-python \
+    && pip install --no-cache-dir "opencv-python-headless>=4.8.0,<6.0.0"
 
 # Pré-aquece os pesos ONNX no build da imagem para cold-start rápido no Cloud Run
 RUN python -c "from fastembed import TextEmbedding; TextEmbedding(model_name='sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2')" \
