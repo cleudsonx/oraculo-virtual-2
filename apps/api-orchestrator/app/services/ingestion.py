@@ -1,0 +1,550 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import io
+import json
+import re
+from datetime import datetime, timezone
+from itertools import combinations
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import Settings
+from app.db.models import (
+    Document,
+    DocumentChunk,
+    DriveFolder,
+    GlossaryTerm,
+    GraphConcept,
+    GraphDocumentConcept,
+    GraphEdge,
+    SemanticCache,
+)
+from app.rag.embedder import get_query_embedder
+
+SUPPORTED_EXPORT_MIME = {
+    "application/vnd.google-apps.document": ("text/plain", ".txt"),
+}
+
+SUPPORTED_BINARY_MIMES = {
+    "application/pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "text/plain",
+    "text/markdown",
+}
+
+
+def normalize_drive_folder_ref(raw: str) -> tuple[str, str | None]:
+    """Extrai o ID puro da pasta do Google Drive e eventual `resourcekey` de URLs completas."""
+    cleaned = raw.strip()
+    if not cleaned:
+        return "", None
+
+    if cleaned.startswith("local:"):
+        return cleaned, None
+
+    parsed = urlparse(cleaned)
+    qs = parse_qs(parsed.query)
+    resource_key = qs.get("resourcekey", [None])[0] or qs.get("resourceKey", [None])[0]
+
+    folder_match = re.search(r"/folders/([a-zA-Z0-9_-]+)", cleaned)
+    if folder_match:
+        return folder_match.group(1), resource_key
+
+    if "id" in qs and qs["id"]:
+        return qs["id"][0], resource_key
+
+    return cleaned, resource_key
+
+
+def _split_words(text: str, max_words: int) -> list[str]:
+    words = text.split()
+    if not words:
+        return []
+    return [" ".join(words[i : i + max_words]) for i in range(0, len(words), max_words)]
+
+
+def extract_text_segments(filename: str, mime_type: str, data: bytes) -> list[tuple[str, str]]:
+    """Extrai segmentos `(citation_label, text)` de PDF, DOCX, MD ou TXT."""
+    lower_name = filename.casefold()
+    segments: list[tuple[str, str]] = []
+
+    if mime_type == "application/pdf" or lower_name.endswith(".pdf"):
+        import fitz
+
+        with fitz.open(stream=data, filetype="pdf") as pdf:
+            for idx, page in enumerate(pdf):
+                txt = page.get_text("text").strip()
+                if txt:
+                    segments.append((f"Pág. {idx + 1}", txt))
+        return segments
+
+    if (
+        mime_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        or lower_name.endswith(".docx")
+    ):
+        import docx
+
+        doc = docx.Document(io.BytesIO(data))
+        paragraphs = [p.text.strip() for p in doc.paragraphs if p.text and p.text.strip()]
+        if paragraphs:
+            joined = "\n\n".join(paragraphs)
+            segments.append(("Documento DOCX", joined))
+        return segments
+
+    if mime_type.startswith("text/") or lower_name.endswith((".md", ".txt", ".markdown")):
+        decoded = data.decode("utf-8", errors="replace").strip()
+        if decoded:
+            segments.append(("Texto", decoded))
+        return segments
+
+    return segments
+
+
+def _extract_year(title: str, full_text: str) -> int | None:
+    for source in (title, full_text[:1000]):
+        m = re.search(r"\b(19\d{2}|20\d{2})\b", source)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def _try_upload_r2(
+    settings: Settings | None,
+    folder_id: str,
+    drive_file_id: str,
+    mime_type: str,
+    data: bytes,
+) -> str | None:
+    if (
+        settings is None
+        or settings.ENV == "test"
+        or not settings.R2_ACCOUNT_ID
+        or not settings.R2_ACCESS_KEY_ID
+        or not settings.R2_SECRET_ACCESS_KEY
+    ):
+        return None
+
+    import boto3
+
+    client = boto3.client(
+        "s3",
+        endpoint_url=f"https://{settings.R2_ACCOUNT_ID}.r2.cloudflarestorage.com",
+        aws_access_key_id=settings.R2_ACCESS_KEY_ID,
+        aws_secret_access_key=settings.R2_SECRET_ACCESS_KEY,
+        region_name="auto",
+    )
+    key = f"{folder_id}/{drive_file_id}"
+    client.put_object(
+        Bucket=settings.R2_BUCKET_NAME,
+        Key=key,
+        Body=data,
+        ContentType=mime_type,
+    )
+    return key
+
+
+async def _update_graph_from_glossary(
+    db: AsyncSession,
+    document: Document,
+    full_text: str,
+) -> None:
+    terms = (
+        await db.execute(select(GlossaryTerm).where(GlossaryTerm.active.is_(True)))
+    ).scalars().all()
+    if not terms:
+        return
+
+    norm_text = full_text.casefold()
+    matched_concepts: list[GraphConcept] = []
+    for term in terms:
+        candidates = [term.canonical_term, *(term.variants or [])]
+        if any(c.casefold() in norm_text for c in candidates if c):
+            concept = (
+                await db.execute(
+                    select(GraphConcept).where(GraphConcept.name == term.canonical_term)
+                )
+            ).scalar_one_or_none()
+            if concept is None:
+                concept = GraphConcept(
+                    name=term.canonical_term,
+                    category="glossario",
+                    summary=term.definition,
+                )
+                db.add(concept)
+                await db.flush()
+            matched_concepts.append(concept)
+
+            existing_link = (
+                await db.execute(
+                    select(GraphDocumentConcept).where(
+                        GraphDocumentConcept.concept_id == concept.id,
+                        GraphDocumentConcept.document_id == document.id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing_link is None:
+                db.add(
+                    GraphDocumentConcept(
+                        concept_id=concept.id,
+                        document_id=document.id,
+                        relevance=0.900,
+                    )
+                )
+
+    for c1, c2 in combinations(matched_concepts, 2):
+        src, dst = (c1.id, c2.id) if str(c1.id) < str(c2.id) else (c2.id, c1.id)
+        edge = (
+            await db.execute(
+                select(GraphEdge).where(
+                    GraphEdge.source_concept_id == src,
+                    GraphEdge.target_concept_id == dst,
+                )
+            )
+        ).scalar_one_or_none()
+        if edge is None:
+            db.add(GraphEdge(source_concept_id=src, target_concept_id=dst, cooccurrence_weight=1))
+        else:
+            edge.cooccurrence_weight += 1
+
+
+async def ingest_bytes_into_folder(
+    db: AsyncSession,
+    folder: DriveFolder,
+    drive_file_id: str,
+    title: str,
+    mime_type: str,
+    data: bytes,
+    drive_web_url: str | None = None,
+    md5_checksum: str | None = None,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """Ingere e indexa bytes de documento em uma pasta, com deduplicação por hash."""
+    file_hash = hashlib.sha256(data).hexdigest()
+
+    doc = (
+        await db.execute(select(Document).where(Document.drive_file_id == drive_file_id))
+    ).scalar_one_or_none()
+
+    if doc is not None and doc.file_hash == file_hash and doc.ingestion_status == "indexed":
+        return {"status": "skipped", "document_id": str(doc.id), "title": title}
+
+    segments = await asyncio.to_thread(extract_text_segments, title, mime_type, data)
+    if not segments:
+        if doc is None:
+            doc = Document(
+                folder_id=folder.id,
+                drive_file_id=drive_file_id,
+                title=title,
+                mime_type=mime_type,
+                file_hash=file_hash,
+                authority_weight=folder.authority_weight,
+                drive_web_url=drive_web_url,
+                ingestion_status="error",
+                error_message="Nenhum texto extraível encontrado (PDF escaneado ou formato não suportado).",
+                metadata_={"md5_checksum": md5_checksum} if md5_checksum else {},
+            )
+            db.add(doc)
+        else:
+            doc.ingestion_status = "error"
+            doc.error_message = "Nenhum texto extraível encontrado."
+            doc.updated_at = datetime.now(timezone.utc)
+        await db.commit()
+        await db.refresh(doc)
+        return {"status": "error", "document_id": str(doc.id), "title": title}
+
+    full_text = "\n\n".join(txt for _, txt in segments)
+    doc_year = _extract_year(title, full_text)
+    r2_key = await asyncio.to_thread(
+        _try_upload_r2,
+        settings,
+        str(folder.id),
+        drive_file_id,
+        mime_type,
+        data,
+    )
+
+    if doc is None:
+        doc = Document(
+            folder_id=folder.id,
+            drive_file_id=drive_file_id,
+            title=title,
+            mime_type=mime_type,
+            file_hash=file_hash,
+            doc_year=doc_year,
+            authority_weight=folder.authority_weight,
+            r2_object_key=r2_key,
+            drive_web_url=drive_web_url,
+            ingestion_status="processing",
+            metadata_={"md5_checksum": md5_checksum} if md5_checksum else {},
+        )
+        db.add(doc)
+        await db.flush()
+    else:
+        doc.folder_id = folder.id
+        doc.title = title
+        doc.mime_type = mime_type
+        doc.file_hash = file_hash
+        doc.doc_year = doc_year
+        doc.authority_weight = folder.authority_weight
+        if r2_key:
+            doc.r2_object_key = r2_key
+        if drive_web_url:
+            doc.drive_web_url = drive_web_url
+        doc.error_message = None
+        doc.ingestion_status = "processing"
+        doc.updated_at = datetime.now(timezone.utc)
+        if md5_checksum:
+            doc.metadata_ = {**(doc.metadata_ or {}), "md5_checksum": md5_checksum}
+        await db.execute(delete(DocumentChunk).where(DocumentChunk.document_id == doc.id))
+
+    raw_chunks: list[tuple[str, str, str]] = []
+    for citation_label, seg_text in segments:
+        for parent_text in _split_words(seg_text, 1400):
+            for child_text in _split_words(parent_text, 350):
+                raw_chunks.append((child_text, parent_text, citation_label))
+
+    embedder = get_query_embedder()
+    vectors = await asyncio.to_thread(
+        embedder.embed_passages,
+        [c[0] for c in raw_chunks],
+    )
+
+    for idx, ((child_text, parent_text, citation_label), vec) in enumerate(zip(raw_chunks, vectors)):
+        db.add(
+            DocumentChunk(
+                document_id=doc.id,
+                chunk_index=idx,
+                content=child_text,
+                parent_content=parent_text,
+                citation_label=citation_label,
+                embedding=vec,
+            )
+        )
+
+    doc.ingestion_status = "indexed"
+    doc.updated_at = datetime.now(timezone.utc)
+
+    await _update_graph_from_glossary(db, doc, full_text)
+    await db.execute(delete(SemanticCache).where(SemanticCache.is_curated_pin.is_(False)))
+    await db.commit()
+    await db.refresh(doc)
+
+    return {
+        "status": "indexed",
+        "document_id": str(doc.id),
+        "title": doc.title,
+        "chunks": len(raw_chunks),
+    }
+
+
+def _list_and_download_drive_files_sync(
+    credentials_b64: str,
+    root_folder_id: str,
+    resource_key: str | None,
+    existing_md5_by_file_id: dict[str, str],
+    max_files: int = 100,
+) -> list[dict[str, Any]]:
+    from google.oauth2 import service_account
+    from googleapiclient.discovery import build
+    from googleapiclient.http import MediaIoBaseDownload
+
+    info = json.loads(base64.b64decode(credentials_b64).decode("utf-8"))
+    creds = service_account.Credentials.from_service_account_info(
+        info,
+        scopes=["https://www.googleapis.com/auth/drive.readonly"],
+    )
+    service = build("drive", "v3", credentials=creds, cache_discovery=False)
+
+    extra_headers = {}
+    if resource_key:
+        extra_headers["X-Goog-Drive-Resource-Keys"] = f"{root_folder_id}/{resource_key}"
+
+    discovered: list[dict[str, Any]] = []
+    queue: list[tuple[str, int]] = [(root_folder_id, 0)]
+    visited: set[str] = set()
+
+    while queue and len(discovered) < max_files:
+        curr_folder, depth = queue.pop(0)
+        if curr_folder in visited or depth > 4:
+            continue
+        visited.add(curr_folder)
+
+        page_token: str | None = None
+        while len(discovered) < max_files:
+            req = service.files().list(
+                q=f"'{curr_folder}' in parents and trashed = false",
+                fields="nextPageToken, files(id, name, mimeType, md5Checksum, webViewLink, size)",
+                pageSize=50,
+                pageToken=page_token,
+                supportsAllDrives=True,
+                includeItemsFromAllDrives=True,
+            )
+            if extra_headers:
+                req.headers.update(extra_headers)
+            resp = req.execute()
+
+            for item in resp.get("files", []):
+                mime = item.get("mimeType", "")
+                if mime == "application/vnd.google-apps.folder":
+                    queue.append((item["id"], depth + 1))
+                    continue
+
+                if mime not in SUPPORTED_EXPORT_MIME and mime not in SUPPORTED_BINARY_MIMES:
+                    continue
+
+                discovered.append(item)
+                if len(discovered) >= max_files:
+                    break
+
+            page_token = resp.get("nextPageToken")
+            if not page_token:
+                break
+
+    payloads: list[dict[str, Any]] = []
+    for item in discovered:
+        fid = item["id"]
+        mime = item.get("mimeType", "")
+        md5 = item.get("md5Checksum")
+        if md5 and existing_md5_by_file_id.get(fid) == md5:
+            payloads.append({"id": fid, "name": item["name"], "skipped_md5": True})
+            continue
+
+        buf = io.BytesIO()
+        if mime in SUPPORTED_EXPORT_MIME:
+            export_mime, _ = SUPPORTED_EXPORT_MIME[mime]
+            dl_req = service.files().export_media(fileId=fid, mimeType=export_mime)
+            effective_mime = export_mime
+        else:
+            dl_req = service.files().get_media(fileId=fid, supportsAllDrives=True)
+            effective_mime = mime
+
+        if extra_headers:
+            dl_req.headers.update(extra_headers)
+
+        downloader = MediaIoBaseDownload(buf, dl_req)
+        done = False
+        while not done:
+            _, done = downloader.next_chunk()
+
+        payloads.append(
+            {
+                "id": fid,
+                "name": item["name"],
+                "mime_type": effective_mime,
+                "web_view_link": item.get("webViewLink"),
+                "md5": md5,
+                "data": buf.getvalue(),
+                "skipped_md5": False,
+            }
+        )
+
+    return payloads
+
+
+async def sync_drive_folder(
+    db: AsyncSession,
+    folder: DriveFolder,
+    settings: Settings,
+) -> dict[str, Any]:
+    """Sincroniza uma pasta do Google Drive (ou gera amostra determinística em ENV=test)."""
+    if settings.ENV == "test":
+        demo_bytes = (
+            f"Documento sincronizado automaticamente da pasta {folder.name} (2025).\n"
+            "Estudo e consulta doutrinária com fidelidade às fontes autorizadas."
+        ).encode("utf-8")
+        res = await ingest_bytes_into_folder(
+            db=db,
+            folder=folder,
+            drive_file_id=f"demo-sync-{folder.id}",
+            title=f"Síntese {folder.name} (2025).txt",
+            mime_type="text/plain",
+            data=demo_bytes,
+            settings=settings,
+        )
+        folder.last_synced_at = datetime.now(timezone.utc)
+        await db.commit()
+        return {
+            "folder_id": str(folder.id),
+            "folder_name": folder.name,
+            "scanned": 1,
+            "indexed": 1 if res["status"] == "indexed" else 0,
+            "skipped": 1 if res["status"] == "skipped" else 0,
+            "errors": 1 if res["status"] == "error" else 0,
+        }
+
+    if folder.drive_folder_id.startswith("local:"):
+        return {
+            "folder_id": str(folder.id),
+            "folder_name": folder.name,
+            "scanned": 0,
+            "indexed": 0,
+            "skipped": 0,
+            "errors": 0,
+            "detail": "Pasta local usa upload direto ou ingest_local.py.",
+        }
+
+    if not settings.GOOGLE_DRIVE_CREDENTIALS_JSON_B64:
+        raise RuntimeError("GOOGLE_DRIVE_CREDENTIALS_JSON_B64 não configurado no servidor.")
+
+    clean_id, extracted_rk = normalize_drive_folder_ref(folder.drive_folder_id)
+    effective_rk = folder.resource_key or extracted_rk
+
+    existing_docs = (
+        await db.execute(select(Document).where(Document.folder_id == folder.id))
+    ).scalars().all()
+    md5_map = {
+        d.drive_file_id: str(d.metadata_.get("md5_checksum"))
+        for d in existing_docs
+        if d.ingestion_status == "indexed" and d.metadata_ and d.metadata_.get("md5_checksum")
+    }
+
+    items = await asyncio.to_thread(
+        _list_and_download_drive_files_sync,
+        settings.GOOGLE_DRIVE_CREDENTIALS_JSON_B64,
+        clean_id,
+        effective_rk,
+        md5_map,
+    )
+
+    indexed = 0
+    skipped = 0
+    errors = 0
+    for item in items:
+        if item.get("skipped_md5"):
+            skipped += 1
+            continue
+        res = await ingest_bytes_into_folder(
+            db=db,
+            folder=folder,
+            drive_file_id=item["id"],
+            title=item["name"],
+            mime_type=item["mime_type"],
+            data=item["data"],
+            drive_web_url=item.get("web_view_link"),
+            md5_checksum=item.get("md5"),
+            settings=settings,
+        )
+        if res["status"] == "indexed":
+            indexed += 1
+        elif res["status"] == "skipped":
+            skipped += 1
+        else:
+            errors += 1
+
+    folder.last_synced_at = datetime.now(timezone.utc)
+    await db.commit()
+
+    return {
+        "folder_id": str(folder.id),
+        "folder_name": folder.name,
+        "scanned": len(items),
+        "indexed": indexed,
+        "skipped": skipped,
+        "errors": errors,
+    }

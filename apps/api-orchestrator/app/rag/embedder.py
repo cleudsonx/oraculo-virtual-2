@@ -9,6 +9,7 @@ from app.config import get_settings
 
 class EmbedderProtocol(Protocol):
     def embed_query(self, text: str) -> list[float]: ...
+    def embed_passages(self, texts: list[str]) -> list[list[float]]: ...
 
 
 class FastEmbedQueryEmbedder:
@@ -23,6 +24,12 @@ class FastEmbedQueryEmbedder:
         prefixed = f"query: {text.strip()}"
         vec = next(self._model.embed([prefixed]))
         return [float(x) for x in vec.tolist()]
+
+    def embed_passages(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        prefixed = [f"passage: {t.strip()}" for t in texts]
+        return [[float(x) for x in v.tolist()] for v in self._model.embed(prefixed)]
 
 
 class DeterministicTestEmbedder:
@@ -44,6 +51,9 @@ class DeterministicTestEmbedder:
             vec[idx] += sign
         norm = math.sqrt(sum(v * v for v in vec)) or 1.0
         return [v / norm for v in vec]
+
+    def embed_passages(self, texts: list[str]) -> list[list[float]]:
+        return [self.embed_query(t) for t in texts]
 
 
 _embedder_instance: EmbedderProtocol | None = None

@@ -88,6 +88,7 @@ class DriveFolder(Base):
     mirror_drive_acl: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     sync_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     drive_page_token: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resource_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     watch_channel_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     watch_expiration: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

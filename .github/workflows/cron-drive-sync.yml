@@ -1,0 +1,20 @@
+name: Cron Sync Acervo Drive
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+jobs:
+  sync-drive-folders:
+    if: secrets.WORKER_AUTH_SECRET != ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: Disparar sincronização incremental das pastas Drive
+        env:
+          API_BASE_URL: ${{ vars.API_BASE_URL || 'https://acervo-vivo-v2-api-oac33wychq-rj.a.run.app' }}
+          WORKER_AUTH_SECRET: ${{ secrets.WORKER_AUTH_SECRET }}
+        run: |
+          curl -fsS -X POST "${API_BASE_URL}/v1/internal/sync-all" \
+            -H "X-Worker-Secret: ${WORKER_AUTH_SECRET}" \
+            -H "Content-Type: application/json"

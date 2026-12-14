@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,6 +34,11 @@ from app.rag.embedder import get_query_embedder
 from app.rag.expander import expand_query_with_glossary
 from app.rag.extractive_composer import compose_extractive_answer
 from app.rag.retriever import retrieve_hybrid
+from app.services.ingestion import (
+    ingest_bytes_into_folder,
+    normalize_drive_folder_ref,
+    sync_drive_folder,
+)
 
 router = APIRouter(prefix="/v1/admin", tags=["admin"])
 
@@ -442,15 +447,20 @@ async def upsert_drive_folder(
     auth: AuthContext = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
+    clean_id, resource_key = normalize_drive_folder_ref(body.drive_folder_id)
+    if not clean_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="ID da pasta inválido.")
+
     folder = (
         await db.execute(
-            select(DriveFolder).where(DriveFolder.drive_folder_id == body.drive_folder_id)
+            select(DriveFolder).where(DriveFolder.drive_folder_id == clean_id)
         )
     ).scalar_one_or_none()
 
     if folder is None:
         folder = DriveFolder(
-            drive_folder_id=body.drive_folder_id,
+            drive_folder_id=clean_id,
+            resource_key=resource_key,
             name=body.name,
             min_access_level=body.min_access_level,
             authority_weight=body.authority_weight,
@@ -460,15 +470,108 @@ async def upsert_drive_folder(
         db.add(folder)
     else:
         folder.name = body.name
+        if resource_key:
+            folder.resource_key = resource_key
         folder.min_access_level = body.min_access_level
         folder.authority_weight = body.authority_weight
         folder.mirror_drive_acl = body.mirror_drive_acl
         folder.sync_enabled = body.sync_enabled
 
-    _log_admin_action(db, auth, "drive_folder_upserted", body.drive_folder_id, body.model_dump())
+    _log_admin_action(db, auth, "drive_folder_upserted", clean_id, body.model_dump())
     await db.commit()
     await db.refresh(folder)
     return {"id": str(folder.id), "drive_folder_id": folder.drive_folder_id, "name": folder.name}
+
+
+@router.post("/drive/folders/{folder_id}/sync")
+async def sync_single_drive_folder(
+    folder_id: UUID,
+    auth: AuthContext = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    folder = (await db.execute(select(DriveFolder).where(DriveFolder.id == folder_id))).scalar_one_or_none()
+    if folder is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Pasta não encontrada.")
+
+    try:
+        result = await sync_drive_folder(db=db, folder=folder, settings=settings)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Falha ao sincronizar pasta no Google Drive: {exc}",
+        ) from exc
+
+    _log_admin_action(db, auth, "drive_folder_synced", str(folder.id), result)
+    await db.commit()
+    return result
+
+
+@router.post("/drive/sync-all")
+async def sync_all_drive_folders(
+    auth: AuthContext = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    folders = (
+        await db.execute(
+            select(DriveFolder).where(DriveFolder.sync_enabled.is_(True)).order_by(DriveFolder.name.asc())
+        )
+    ).scalars().all()
+
+    results = []
+    for folder in folders:
+        if folder.drive_folder_id.startswith("local:"):
+            continue
+        try:
+            res = await sync_drive_folder(db=db, folder=folder, settings=settings)
+            results.append(res)
+        except Exception as exc:
+            results.append({"folder_id": str(folder.id), "folder_name": folder.name, "error": str(exc)})
+
+    _log_admin_action(db, auth, "drive_sync_all", f"{len(results)} folders")
+    await db.commit()
+    return {"synced_folders": len(results), "results": results}
+
+
+@router.post("/drive/folders/{folder_id}/upload", status_code=status.HTTP_201_CREATED)
+async def upload_file_to_folder(
+    folder_id: UUID,
+    file: UploadFile = File(...),
+    auth: AuthContext = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    folder = (await db.execute(select(DriveFolder).where(DriveFolder.id == folder_id))).scalar_one_or_none()
+    if folder is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Pasta não encontrada.")
+
+    max_bytes = 25 * 1024 * 1024
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Arquivo vazio.")
+    if len(data) > max_bytes:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Limite de 25 MB excedido.")
+
+    import hashlib
+
+    filename = file.filename or "documento.txt"
+    mime_type = file.content_type or "application/octet-stream"
+    file_hash_short = hashlib.sha256(data).hexdigest()[:16]
+    synthetic_id = f"upload:{folder.id}:{file_hash_short}"
+
+    result = await ingest_bytes_into_folder(
+        db=db,
+        folder=folder,
+        drive_file_id=synthetic_id,
+        title=filename,
+        mime_type=mime_type,
+        data=data,
+        settings=settings,
+    )
+    _log_admin_action(db, auth, "drive_folder_file_uploaded", str(folder.id), {"title": filename, **result})
+    await db.commit()
+    return result
 
 
 @router.patch("/drive/folders/{folder_id}")

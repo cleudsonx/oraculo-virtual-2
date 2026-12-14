@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   ChevronRight,
+  Clock,
   Copy,
   Folder,
   FolderOpen,
@@ -16,7 +17,9 @@ import {
   Search,
   Shield,
   Sparkles,
+  Terminal,
   Trash2,
+  Upload,
 } from "lucide-react";
 import { API_BASE } from "@/lib/api";
 
@@ -29,6 +32,7 @@ interface FolderRow {
   mirror_drive_acl: boolean;
   sync_enabled: boolean;
   doc_count?: number;
+  last_synced_at?: string | null;
 }
 
 interface DocRow {
@@ -120,6 +124,14 @@ export function DriveTab({ token }: { token: string }) {
   const [mirrorAcl, setMirrorAcl] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+
+  // Sync / Upload / CLI
+  const [syncingFolderId, setSyncingFolderId] = useState<string | null>(null);
+  const [syncingAll, setSyncingAll] = useState(false);
+  const [uploadingFolderId, setUploadingFolderId] = useState<string | null>(null);
+  const [expandedCliId, setExpandedCliId] = useState<string | null>(null);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadTargetFolderRef = useRef<FolderRow | null>(null);
 
   // Filtro documentos e copy feedback
   const [docFolderFilter, setDocFolderFilter] = useState<string>("all");
@@ -219,9 +231,10 @@ export function DriveTab({ token }: { token: string }) {
 
   const handleSaveFolder = async (e: React.FormEvent) => {
     e.preventDefault();
+    const rawTrimmed = driveId.trim();
     const resolvedId = isLocalFolder
-      ? driveId.trim() || `local:${slugifyLocal(name) || Date.now()}`
-      : extractDriveFolderId(driveId);
+      ? rawTrimmed || `local:${slugifyLocal(name) || Date.now()}`
+      : rawTrimmed;
 
     if (!resolvedId || !name.trim()) return;
 
@@ -245,12 +258,92 @@ export function DriveTab({ token }: { token: string }) {
       }
       setDriveId("");
       setName("");
-      setFeedback("Pasta salva e pronta para ingestão.");
+      setFeedback("Pasta salva. Clique em 'Sincronizar Agora' abaixo para indexar os documentos.");
       await loadFolders();
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : "Erro ao salvar pasta.");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSyncFolder = async (folder: FolderRow) => {
+    setSyncingFolderId(folder.id);
+    setFeedback(null);
+    try {
+      const res = await fetch(`${API_BASE}/v1/admin/drive/folders/${folder.id}/sync`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail ?? "Falha ao sincronizar pasta.");
+      }
+      setFeedback(
+        `Sync "${folder.name}": ${data.indexed ?? 0} indexado(s), ${data.skipped ?? 0} sem alterações, ${data.errors ?? 0} erro(s).`
+      );
+      await loadFolders();
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : "Erro ao sincronizar pasta.");
+    } finally {
+      setSyncingFolderId(null);
+    }
+  };
+
+  const handleSyncAll = async () => {
+    setSyncingAll(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(`${API_BASE}/v1/admin/drive/sync-all`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail ?? "Falha no sync geral.");
+      }
+      setFeedback(`Sincronização geral concluída em ${data.synced_folders ?? 0} pasta(s).`);
+      await loadFolders();
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : "Erro no sync geral.");
+    } finally {
+      setSyncingAll(false);
+    }
+  };
+
+  const triggerUploadForFolder = (folder: FolderRow) => {
+    uploadTargetFolderRef.current = folder;
+    uploadInputRef.current?.click();
+  };
+
+  const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    const targetFolder = uploadTargetFolderRef.current;
+    e.target.value = "";
+    if (!file || !targetFolder) return;
+
+    setUploadingFolderId(targetFolder.id);
+    setFeedback(null);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const res = await fetch(`${API_BASE}/v1/admin/drive/folders/${targetFolder.id}/upload`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail ?? "Falha ao enviar arquivo.");
+      }
+      setFeedback(
+        `Arquivo "${file.name}" (${data.status}): ${data.chunks ?? 0} chunk(s) indexados em "${targetFolder.name}".`
+      );
+      await loadFolders();
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : "Erro no upload.");
+    } finally {
+      setUploadingFolderId(null);
     }
   };
 
@@ -274,8 +367,16 @@ export function DriveTab({ token }: { token: string }) {
 
   return (
     <div className="space-y-6 text-xs">
+      <input
+        ref={uploadInputRef}
+        type="file"
+        accept=".pdf,.docx,.md,.txt"
+        onChange={handleFileSelected}
+        className="hidden"
+      />
+
       {/* Cabeçalho Seletor de Fontes */}
-      <section className="rounded-2xl border border-white/10 bg-bg-secondary p-4 space-y-4">
+      <section className="space-y-4 rounded-2xl border border-white/10 bg-bg-secondary p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-white">Selecionar Pasta para Ingestão &amp; ACL</h3>
@@ -398,15 +499,13 @@ export function DriveTab({ token }: { token: string }) {
               </div>
             ) : remoteFolders.length === 0 ? (
               <div className="rounded-xl border border-white/5 bg-bg-secondary/60 p-4 text-center text-gray-400">
-                {browsing
-                  ? "Consultando Google Drive..."
-                  : "Nenhuma subpasta encontrada aqui."}
+                {browsing ? "Consultando Google Drive..." : "Nenhuma subpasta encontrada aqui."}
               </div>
             ) : (
               <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
                 {remoteFolders.map((rf) => {
                   const isMonitored = monitoredByDriveId.has(rf.id);
-                  const isSelected = driveId === rf.id;
+                  const isSelected = extractDriveFolderId(driveId) === rf.id;
                   return (
                     <div
                       key={rf.id}
@@ -483,7 +582,7 @@ export function DriveTab({ token }: { token: string }) {
                 }`}
               >
                 <HardDrive className="h-3.5 w-3.5" />
-                Pasta Local (CLI Custo R$ 0)
+                Pasta Local / Upload Direto
               </button>
             </div>
           </div>
@@ -494,12 +593,12 @@ export function DriveTab({ token }: { token: string }) {
           {!isLocalFolder && (
             <div>
               <label className="mb-1 block text-[11px] text-gray-400">
-                Link ou ID da Pasta no Google Drive
+                Link ou ID da Pasta no Google Drive (preserva resourcekey)
               </label>
               <input
                 required
                 value={driveId}
-                onChange={(e) => setDriveId(extractDriveFolderId(e.target.value))}
+                onChange={(e) => setDriveId(e.target.value)}
                 placeholder="Cole https://drive.google.com/drive/folders/... ou o ID"
                 className="w-full rounded-lg border border-white/10 bg-bg-primary px-3 py-2 text-white focus:border-accent-blue focus:outline-none"
               />
@@ -584,9 +683,22 @@ export function DriveTab({ token }: { token: string }) {
 
       {/* Pastas Monitoradas */}
       <section className="rounded-2xl border border-white/10 bg-bg-secondary p-4">
-        <h3 className="mb-3 text-sm font-semibold text-white">
-          Pastas Monitoradas ({folders.length})
-        </h3>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-white">
+            Pastas Monitoradas ({folders.length})
+          </h3>
+          {folders.length > 0 && (
+            <button
+              type="button"
+              disabled={syncingAll}
+              onClick={handleSyncAll}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-accent-blue px-3.5 py-1.5 font-medium text-white transition hover:opacity-90 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncingAll ? "animate-spin" : ""}`} />
+              {syncingAll ? "Sincronizando Todas..." : "Sincronizar Todas"}
+            </button>
+          )}
+        </div>
 
         {folders.length === 0 ? (
           <p className="rounded-xl border border-white/5 bg-bg-primary/40 p-4 text-center text-gray-400">
@@ -599,6 +711,8 @@ export function DriveTab({ token }: { token: string }) {
                 label: `Nível ${f.min_access_level}`,
                 cls: "border-white/10 bg-white/5 text-gray-300",
               };
+              const isSyncing = syncingFolderId === f.id;
+              const isUploading = uploadingFolderId === f.id;
               const cliCmd = `python -m worker.ingest_local --folder-path ./meu-drive --folder-id ${f.id}`;
               return (
                 <div
@@ -625,12 +739,42 @@ export function DriveTab({ token }: { token: string }) {
                           </span>
                         )}
                       </div>
-                      <div className="mt-1 text-[11px] text-gray-400">
-                        Drive/Ref: <code>{f.drive_folder_id}</code>
+                      <div className="mt-1 flex flex-wrap items-center gap-3 text-[11px] text-gray-400">
+                        <span>
+                          Drive/Ref: <code>{f.drive_folder_id}</code>
+                        </span>
+                        {f.last_synced_at && (
+                          <span className="inline-flex items-center gap-1 text-gray-400">
+                            <Clock className="h-3 w-3" />
+                            Último sync: {new Date(f.last_synced_at).toLocaleString("pt-BR")}
+                          </span>
+                        )}
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {!f.drive_folder_id.startsWith("local:") && (
+                        <button
+                          type="button"
+                          disabled={isSyncing}
+                          onClick={() => handleSyncFolder(f)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-accent-blue/20 px-2.5 py-1 text-[11px] font-medium text-accent-blue hover:bg-accent-blue/30 disabled:opacity-50"
+                        >
+                          <RefreshCw className={`h-3 w-3 ${isSyncing ? "animate-spin" : ""}`} />
+                          {isSyncing ? "Sincronizando..." : "Sincronizar Agora"}
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={isUploading}
+                        onClick={() => triggerUploadForFolder(f)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-bg-primary px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/10 disabled:opacity-50"
+                      >
+                        <Upload className="h-3 w-3" />
+                        {isUploading ? "Enviando..." : "Upload PDF/DOCX/MD"}
+                      </button>
+
                       <button
                         type="button"
                         onClick={() => handleToggleSync(f)}
@@ -650,6 +794,16 @@ export function DriveTab({ token }: { token: string }) {
                           </>
                         )}
                       </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setExpandedCliId((prev) => (prev === f.id ? null : f.id))}
+                        className="rounded-lg border border-white/10 p-1.5 text-gray-400 hover:bg-white/5 hover:text-gray-200"
+                        title="Comando CLI Local (áudio/OCR pesado)"
+                      >
+                        <Terminal className="h-3.5 w-3.5" />
+                      </button>
+
                       <button
                         type="button"
                         onClick={() => handleDeleteFolder(f)}
@@ -661,21 +815,23 @@ export function DriveTab({ token }: { token: string }) {
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/5 bg-bg-primary px-3 py-2">
-                    <code className="truncate text-[11px] text-accent-blue">{cliCmd}</code>
-                    <button
-                      type="button"
-                      onClick={() => copyText(`cli-${f.id}`, cliCmd)}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-white/10 bg-bg-secondary px-2.5 py-1 text-[10px] text-gray-200 hover:bg-white/10"
-                    >
-                      {copiedKey === `cli-${f.id}` ? (
-                        <Check className="h-3 w-3 text-emerald-400" />
-                      ) : (
-                        <Copy className="h-3 w-3" />
-                      )}
-                      {copiedKey === `cli-${f.id}` ? "Comando copiado" : "Copiar ingest_local.py"}
-                    </button>
-                  </div>
+                  {expandedCliId === f.id && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/5 bg-bg-primary px-3 py-2">
+                      <code className="truncate text-[11px] text-accent-blue">{cliCmd}</code>
+                      <button
+                        type="button"
+                        onClick={() => copyText(`cli-${f.id}`, cliCmd)}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md border border-white/10 bg-bg-secondary px-2.5 py-1 text-[10px] text-gray-200 hover:bg-white/10"
+                      >
+                        {copiedKey === `cli-${f.id}` ? (
+                          <Check className="h-3 w-3 text-emerald-400" />
+                        ) : (
+                          <Copy className="h-3 w-3" />
+                        )}
+                        {copiedKey === `cli-${f.id}` ? "Comando copiado" : "Copiar ingest_local.py"}
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })}
