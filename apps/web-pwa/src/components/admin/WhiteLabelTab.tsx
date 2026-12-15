@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Palette, Save, Shield } from "lucide-react";
-import { API_BASE, fetchPublicBranding } from "@/lib/api";
+import { API_BASE, apiFetch, fetchPublicBranding } from "@/lib/api";
 
 export function WhiteLabelTab({ token }: { token: string }) {
   const [appName, setAppName] = useState("Acervo Vivo IA");
@@ -29,23 +29,27 @@ export function WhiteLabelTab({ token }: { token: string }) {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaved(false);
-    const res = await fetch(`${API_BASE}/v1/admin/settings/white-label`, {
-      method: "PUT",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        white_label: {
-          app_name: appName,
-          subtitle,
-          primary_color: primaryColor,
-          accent_color: accentColor,
-          lgpd_notice: lgpdNotice,
-        },
-        entry_policy: {
-          mode: entryMode,
-          default_role_slug: "geral",
-        },
-      }),
-    });
+    const res = await apiFetch(
+      `${API_BASE}/v1/admin/settings/white-label`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          white_label: {
+            app_name: appName,
+            subtitle,
+            primary_color: primaryColor,
+            accent_color: accentColor,
+            lgpd_notice: lgpdNotice,
+          },
+          entry_policy: {
+            mode: entryMode,
+            default_role_slug: "geral",
+          },
+        }),
+      },
+      token
+    );
     if (res.ok) setSaved(true);
   };
 

@@ -2,21 +2,59 @@
 @tailwind components;
 @tailwind utilities;
 
-:root {
+:root,
+html.dark {
   --color-primary: #4f8cff;
   --color-accent: #a855f7;
+  --bg-primary: #0d0f14;
+  --bg-secondary: #151821;
+  --bg-surface: #1c202b;
+  --text-primary: #f3f4f6;
+  --text-secondary: #9ca3af;
+  --border-subtle: rgba(255, 255, 255, 0.1);
+}
+
+html.light {
+  --bg-primary: #f8fafd;
+  --bg-secondary: #ffffff;
+  --bg-surface: #f1f5f9;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --border-subtle: #e2e8f0;
 }
 
 body {
-  background-color: #0d0f14;
-  color: #f3f4f6;
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
   font-family: Inter, system-ui, -apple-system, sans-serif;
   transition: background-color 0.2s ease, color 0.2s ease;
 }
 
-html.light body {
-  background-color: #f8fafd;
+/* Tema Claro no Painel Administrativo */
+html.light [data-admin-root] .text-white {
   color: #0f172a;
+}
+html.light [data-admin-root] button.bg-accent-blue.text-white,
+html.light [data-admin-root] a.bg-accent-blue.text-white {
+  color: #ffffff;
+}
+html.light [data-admin-root] .text-gray-200 {
+  color: #1e293b;
+}
+html.light [data-admin-root] .text-gray-300 {
+  color: #334155;
+}
+html.light [data-admin-root] .text-gray-400,
+html.light [data-admin-root] .text-gray-500 {
+  color: #64748b;
+}
+html.light [data-admin-root] .border-white\/10,
+html.light [data-admin-root] .border-white\/15,
+html.light [data-admin-root] .border-white\/5 {
+  border-color: #e2e8f0;
+}
+html.light [data-admin-root] .bg-white\/5 {
+  background-color: #f1f5f9;
 }
 
 .no-scrollbar {
@@ -26,4 +64,29 @@ html.light body {
 
 .no-scrollbar::-webkit-scrollbar {
   display: none;
+}
+
+/* Impressão limpa do artefato do Studio para PDF */
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+  body * {
+    visibility: hidden;
+  }
+  .studio-print-area,
+  .studio-print-area * {
+    visibility: visible;
+  }
+  .studio-print-area {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+    padding: 24px !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
 }

@@ -155,6 +155,7 @@ class SemanticCache(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     effective_level: Mapped[int] = mapped_column(Integer, nullable=False)
     rigor_mode: Mapped[str] = mapped_column(Text, nullable=False)
+    gem_slug: Mapped[str] = mapped_column(Text, nullable=False, default="oraculo_literal")
     question_text: Mapped[str] = mapped_column(Text, nullable=False)
     question_embedding: Mapped[Any] = mapped_column(Vector(384), nullable=False)
     answer_markdown: Mapped[str] = mapped_column(Text, nullable=False)

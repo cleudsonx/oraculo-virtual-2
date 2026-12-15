@@ -9,12 +9,14 @@ import {
   Cpu,
   Database,
   FolderSync,
+  Moon,
   Palette,
   RefreshCw,
   ShieldCheck,
+  Sun,
   Users,
 } from "lucide-react";
-import { API_BASE } from "@/lib/api";
+import { API_BASE, apiFetch } from "@/lib/api";
 import { useAuth } from "@/hooks/useAuth";
 import { DriveTab } from "@/components/admin/DriveTab";
 import { QualityTab } from "@/components/admin/QualityTab";
@@ -62,17 +64,38 @@ export default function AdminPage() {
   const [activeTab, setActiveTab] = useState<TabKey>("drive");
   const [summary, setSummary] = useState<AdminSummary>(EMPTY_SUMMARY);
   const [refreshingSummary, setRefreshingSummary] = useState(false);
+  const [theme, setTheme] = useState<"dark" | "light">("dark");
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const saved = window.localStorage.getItem("oraculo_theme");
+    const initial: "dark" | "light" = saved === "light" ? "light" : "dark";
+    setTheme(initial);
+    document.documentElement.classList.toggle("dark", initial === "dark");
+    document.documentElement.classList.toggle("light", initial === "light");
+  }, []);
+
+  const toggleTheme = () => {
+    setTheme((prev) => {
+      const next: "dark" | "light" = prev === "dark" ? "light" : "dark";
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem("oraculo_theme", next);
+        document.documentElement.classList.toggle("dark", next === "dark");
+        document.documentElement.classList.toggle("light", next === "light");
+      }
+      return next;
+    });
+  };
 
   const loadSummary = useCallback(async () => {
     if (!token) return;
     setRefreshingSummary(true);
     try {
-      const headers = { Authorization: `Bearer ${token}` };
       const [driveRes, usersRes, quotasRes, qualityRes] = await Promise.all([
-        fetch(`${API_BASE}/v1/admin/drive/folders`, { headers, cache: "no-store" }),
-        fetch(`${API_BASE}/v1/admin/users`, { headers, cache: "no-store" }),
-        fetch(`${API_BASE}/v1/admin/quotas`, { headers, cache: "no-store" }),
-        fetch(`${API_BASE}/v1/admin/quality`, { headers, cache: "no-store" }),
+        apiFetch(`${API_BASE}/v1/admin/drive/folders`, { cache: "no-store" }, token),
+        apiFetch(`${API_BASE}/v1/admin/users`, { cache: "no-store" }, token),
+        apiFetch(`${API_BASE}/v1/admin/quotas`, { cache: "no-store" }, token),
+        apiFetch(`${API_BASE}/v1/admin/quality`, { cache: "no-store" }, token),
       ]);
 
       const driveData = driveRes.ok ? await driveRes.json() : {};
@@ -139,7 +162,7 @@ export default function AdminPage() {
   }
 
   return (
-    <main className="mx-auto min-h-screen max-w-6xl bg-bg-primary p-4 sm:p-6">
+    <main data-admin-root="" className="mx-auto min-h-screen max-w-6xl bg-bg-primary p-4 sm:p-6">
       {/* Cabeçalho Bento */}
       <header className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-bg-secondary/80 px-4 py-3.5">
         <div className="flex items-center gap-3">
@@ -152,7 +175,7 @@ export default function AdminPage() {
           </Link>
           <div className="flex items-center gap-2.5">
             <img
-              src="/icons/brand-dark.png"
+              src={theme === "light" ? "/icons/brand-light.png" : "/icons/brand-dark.png"}
               alt="Oráculo Virtual"
               className="h-8 w-8 rounded-full object-contain ring-1 ring-amber-400/35"
             />
@@ -163,15 +186,27 @@ export default function AdminPage() {
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={loadSummary}
-          disabled={refreshingSummary}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-bg-primary px-3 py-1.5 text-xs text-gray-300 transition hover:bg-white/10 disabled:opacity-50"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${refreshingSummary ? "animate-spin" : ""}`} />
-          Atualizar Métricas
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleTheme}
+            className="inline-flex items-center justify-center rounded-xl border border-white/10 bg-bg-primary p-2 text-gray-300 transition hover:bg-white/10"
+            title={theme === "light" ? "Modo escuro" : "Modo claro"}
+            aria-label="Alternar tema"
+          >
+            {theme === "light" ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5 text-amber-400" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={loadSummary}
+            disabled={refreshingSummary}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-bg-primary px-3 py-1.5 text-xs text-gray-300 transition hover:bg-white/10 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshingSummary ? "animate-spin" : ""}`} />
+            Atualizar Métricas
+          </button>
+        </div>
       </header>
 
       {/* Grid de 4 KPI Cards (App Mobile / Bento) */}

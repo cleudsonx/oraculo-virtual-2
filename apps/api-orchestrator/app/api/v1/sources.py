@@ -3,7 +3,7 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import AuthContext, get_current_auth
@@ -31,15 +31,18 @@ async def list_authorized_sources(
         )
     ).all()
 
-    members_rows = (await db.execute(select(DriveFolderMember))).scalars().all()
-    folder_members: dict[UUID, set[str]] = {}
-    for m in members_rows:
-        folder_members.setdefault(m.folder_id, set()).add(m.email.casefold())
+    user_email_lower = auth.user.email.casefold()
+    members_rows = (
+        await db.execute(
+            select(DriveFolderMember).where(func.lower(DriveFolderMember.email) == user_email_lower)
+        )
+    ).scalars().all()
+    allowed_mirror_folders = {m.folder_id for m in members_rows}
 
     items = []
     for doc, folder in rows:
         if folder.mirror_drive_acl:
-            allowed = auth.effective_is_admin or auth.user.email.casefold() in folder_members.get(folder.id, set())
+            allowed = auth.effective_is_admin or folder.id in allowed_mirror_folders
         else:
             allowed = folder.min_access_level <= auth.effective_level
 

@@ -6,14 +6,24 @@ export function NodeInspector({
   node,
   edges,
   allNodes,
+  theme = "dark",
 }: {
   node: GraphNode | null;
   edges: GraphEdge[];
   allNodes: GraphNode[];
+  theme?: "dark" | "light";
 }) {
+  const isLight = theme === "light";
+
   if (!node) {
     return (
-      <div className="rounded-2xl border border-white/10 bg-bg-secondary p-4 text-xs text-gray-400">
+      <div
+        className={`rounded-2xl border p-4 text-xs ${
+          isLight
+            ? "border-slate-200 bg-white text-slate-500"
+            : "border-white/10 bg-bg-secondary text-gray-400"
+        }`}
+      >
         Clique em um conceito no grafo para inspecionar suas conexões doutrinárias.
       </div>
     );
@@ -31,27 +41,41 @@ export function NodeInspector({
     });
 
   return (
-    <div className="space-y-3 rounded-2xl border border-white/10 bg-bg-secondary p-4 text-sm">
+    <div
+      className={`space-y-3 rounded-2xl border p-4 text-sm ${
+        isLight
+          ? "border-slate-200 bg-white text-slate-800 shadow-xs"
+          : "border-white/10 bg-bg-secondary text-gray-200"
+      }`}
+    >
       <div>
-        <span className="rounded-md bg-accent-blue/15 px-2 py-0.5 text-[11px] text-accent-blue">
+        <span className="rounded-md bg-accent-blue/15 px-2 py-0.5 text-[11px] font-medium text-accent-blue">
           {node.category}
         </span>
-        <h3 className="mt-1.5 font-semibold text-white">{node.name}</h3>
-        {node.summary && <p className="mt-1 text-xs text-gray-300">{node.summary}</p>}
+        <h3 className={`mt-1.5 font-semibold ${isLight ? "text-slate-900" : "text-white"}`}>
+          {node.name}
+        </h3>
+        {node.summary && (
+          <p className={`mt-1 text-xs ${isLight ? "text-slate-600" : "text-gray-300"}`}>
+            {node.summary}
+          </p>
+        )}
       </div>
 
-      <div className="border-t border-white/10 pt-2">
-        <div className="mb-1.5 text-xs font-medium text-gray-400">
+      <div className={`border-t pt-2 ${isLight ? "border-slate-200" : "border-white/10"}`}>
+        <div className={`mb-1.5 text-xs font-medium ${isLight ? "text-slate-500" : "text-gray-400"}`}>
           Co-ocorrências ({related.length})
         </div>
         {related.length === 0 ? (
-          <p className="text-xs text-gray-500">Sem conexões registradas neste nível.</p>
+          <p className={`text-xs ${isLight ? "text-slate-400" : "text-gray-500"}`}>
+            Sem conexões registradas neste nível.
+          </p>
         ) : (
-          <ul className="space-y-1 text-xs text-gray-300">
+          <ul className={`space-y-1 text-xs ${isLight ? "text-slate-700" : "text-gray-300"}`}>
             {related.map((r, i) => (
               <li key={i} className="flex justify-between">
                 <span>{r.name}</span>
-                <span className="text-gray-500">peso {r.weight}</span>
+                <span className={isLight ? "text-slate-400" : "text-gray-500"}>peso {r.weight}</span>
               </li>
             ))}
           </ul>

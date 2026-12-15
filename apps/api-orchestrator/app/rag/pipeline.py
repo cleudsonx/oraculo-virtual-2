@@ -3,8 +3,10 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import AsyncIterator
+from datetime import datetime, timezone
 from typing import Any
 
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -74,6 +76,31 @@ async def _get_or_create_conversation(
     return conv
 
 
+async def _build_retrieval_query(
+    db: AsyncSession,
+    conv: Conversation,
+    message: str,
+    is_existing_conv: bool,
+) -> str:
+    """Condensa brevemente perguntas curtas de acompanhamento usando o histórico recente da conversa."""
+    if not is_existing_conv or len(message.split()) > 12:
+        return message
+
+    recent_msgs = (
+        await db.execute(
+            select(Message)
+            .where(Message.conversation_id == conv.id, Message.role == "user")
+            .order_by(Message.created_at.desc())
+            .limit(2)
+        )
+    ).scalars().all()
+    if len(recent_msgs) >= 2:
+        prev_user = recent_msgs[1].content.strip()
+        if prev_user and prev_user.casefold() != message.strip().casefold():
+            return f"{prev_user[:180]} — {message}"
+    return message
+
+
 async def run_chat_stream(
     db: AsyncSession,
     auth: AuthContext,
@@ -93,6 +120,7 @@ async def run_chat_stream(
         gem_slug=gem_slug,
         first_message=message,
     )
+    is_existing_conv = conversation_id is not None and conv.id == conversation_id
 
     user_msg = Message(
         conversation_id=conv.id,
@@ -100,24 +128,27 @@ async def run_chat_stream(
         content=message,
         rigor_mode=rigor_mode,
     )
+    conv.updated_at = datetime.now(timezone.utc)
     db.add(user_msg)
     await db.commit()
 
+    retrieval_query = await _build_retrieval_query(db, conv, message, is_existing_conv)
     embedder = get_query_embedder()
-    query_embedding = embedder.embed_query(message)
+    query_embedding = embedder.embed_query(retrieval_query)
 
     policy_row = (
         await db.execute(select(SystemSetting).where(SystemSetting.key == "synthesis_policy"))
     ).scalar_one_or_none()
     synthesis_policy = policy_row.value if policy_row else {"semantic_cache_enabled": True}
 
-    # Nível 0 — Cache Semântico isolado por effective_level e rigor_mode (desativado quando há filtro de fontes)
+    # Nível 0 — Cache Semântico isolado por effective_level, rigor_mode e gem_slug
     if synthesis_policy.get("semantic_cache_enabled", True) and not document_ids:
         cache_hit = await lookup_semantic_cache(
             db=db,
             query_embedding=query_embedding,
             effective_level=auth.effective_level,
             rigor_mode=rigor_mode,
+            gem_slug=gem_slug,
             threshold=settings.SEMANTIC_CACHE_THRESHOLD,
         )
         if cache_hit is not None:
@@ -129,6 +160,7 @@ async def run_chat_stream(
                 engine_used="semantic_cache",
                 citations=cache_hit.citations,
             )
+            conv.updated_at = datetime.now(timezone.utc)
             db.add(assistant_msg)
             await db.commit()
             await db.refresh(assistant_msg)
@@ -146,10 +178,10 @@ async def run_chat_stream(
             return
 
     # Busca Híbrida RRF + Glossário + Cross-Encoder Rerank
-    expanded_query, glossary_matches = await expand_query_with_glossary(db, message)
+    expanded_query, glossary_matches = await expand_query_with_glossary(db, retrieval_query)
     candidates = await retrieve_hybrid(
         db=db,
-        raw_query=message,
+        raw_query=retrieval_query,
         expanded_query=expanded_query,
         query_embedding=query_embedding,
         effective_level=auth.effective_level,
@@ -159,13 +191,18 @@ async def run_chat_stream(
         document_ids=document_ids,
     )
     reranker = get_reranker()
-    top_chunks = reranker.rerank(message, candidates, top_n=6)
+    top_chunks = reranker.rerank(retrieval_query, candidates, top_n=6)
     has_restricted_acl = any(c.mirror_drive_acl for c in top_chunks)
     citations = _serialize_citations(top_chunks)
 
     # Modo Canônico (0% LLM)
     if rigor_mode == "canonical":
-        await check_and_increment_quota(db, auth.user, "extractive")
+        try:
+            await check_and_increment_quota(db, auth.user, "extractive")
+        except HTTPException as exc:
+            yield _sse_event("error", {"detail": exc.detail})
+            return
+
         answer_md, found = compose_extractive_answer(message, top_chunks, glossary_matches)
         final_citations = citations if found else []
 
@@ -177,6 +214,7 @@ async def run_chat_stream(
             engine_used="extractive",
             citations=final_citations,
         )
+        conv.updated_at = datetime.now(timezone.utc)
         db.add(assistant_msg)
         await db.commit()
         await db.refresh(assistant_msg)
@@ -186,7 +224,8 @@ async def run_chat_stream(
                 db=db,
                 effective_level=auth.effective_level,
                 rigor_mode="canonical",
-                question_text=message,
+                gem_slug=gem_slug,
+                question_text=retrieval_query,
                 query_embedding=query_embedding,
                 answer_markdown=answer_md,
                 citations=final_citations,
@@ -215,6 +254,7 @@ async def run_chat_stream(
             engine_used="extractive",
             citations=[],
         )
+        conv.updated_at = datetime.now(timezone.utc)
         db.add(assistant_msg)
         await db.commit()
         await db.refresh(assistant_msg)
@@ -235,7 +275,12 @@ async def run_chat_stream(
 
     # Nível 1 — WebGPU no Navegador
     if client_webgpu_ready:
-        await check_and_increment_quota(db, auth.user, "webgpu")
+        try:
+            await check_and_increment_quota(db, auth.user, "webgpu")
+        except HTTPException as exc:
+            yield _sse_event("error", {"detail": exc.detail})
+            return
+
         yield _sse_event("citations", {"conversation_id": str(conv.id), "citations": citations})
         yield _sse_event(
             "webgpu_context",
@@ -264,14 +309,26 @@ async def run_chat_stream(
         return
 
     # Nível 2 — Fallback Cloudflare Workers AI
-    await check_and_increment_quota(db, auth.user, "workers_ai")
+    try:
+        await check_and_increment_quota(db, auth.user, "workers_ai")
+    except HTTPException as exc:
+        yield _sse_event("error", {"detail": exc.detail})
+        return
+
     yield _sse_event("citations", {"conversation_id": str(conv.id), "citations": citations})
 
     synth = synthesizer or CloudflareWorkersAISynthesizer(settings)
     tokens: list[str] = []
-    async for tok in synth.stream_synthesis(message, system_prompt, context_text):
-        tokens.append(tok)
-        yield _sse_event("token", {"token": tok})
+    try:
+        async for tok in synth.stream_synthesis(message, system_prompt, context_text):
+            tokens.append(tok)
+            yield _sse_event("token", {"token": tok})
+    except Exception as exc:
+        yield _sse_event(
+            "error",
+            {"detail": f"Falha temporária ao sintetizar com Workers AI ({type(exc).__name__})."},
+        )
+        return
 
     full_answer = "".join(tokens).strip() or NOT_FOUND_MESSAGE
     assistant_msg = Message(
@@ -282,6 +339,7 @@ async def run_chat_stream(
         engine_used="workers_ai",
         citations=citations,
     )
+    conv.updated_at = datetime.now(timezone.utc)
     db.add(assistant_msg)
     await db.commit()
     await db.refresh(assistant_msg)
@@ -291,7 +349,8 @@ async def run_chat_stream(
             db=db,
             effective_level=auth.effective_level,
             rigor_mode="synthesis",
-            question_text=message,
+            gem_slug=gem_slug,
+            question_text=retrieval_query,
             query_embedding=query_embedding,
             answer_markdown=full_answer,
             citations=citations,

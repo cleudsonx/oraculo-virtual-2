@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Check, Shield, UserCheck, UserPlus, UserX, X } from "lucide-react";
-import { API_BASE } from "@/lib/api";
+import { API_BASE, apiFetch } from "@/lib/api";
 
 interface AdminUser {
   id: string;
@@ -37,10 +37,7 @@ export function UsersTab({ token }: { token: string }) {
   const [msg, setMsg] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    const res = await fetch(`${API_BASE}/v1/admin/users`, {
-      headers: { Authorization: `Bearer ${token}` },
-      cache: "no-store",
-    });
+    const res = await apiFetch(`${API_BASE}/v1/admin/users`, { cache: "no-store" }, token);
     if (res.ok) {
       const data = await res.json();
       setUsers(data.users ?? []);
@@ -55,11 +52,15 @@ export function UsersTab({ token }: { token: string }) {
   const handleWhitelist = async (e: React.FormEvent) => {
     e.preventDefault();
     setMsg(null);
-    const res = await fetch(`${API_BASE}/v1/admin/users/whitelist`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ email, role_slug: roleSlug }),
-    });
+    const res = await apiFetch(
+      `${API_BASE}/v1/admin/users/whitelist`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, role_slug: roleSlug }),
+      },
+      token
+    );
     if (res.ok) {
       setEmail("");
       setMsg("Usuário pré-autorizado na Whitelist.");
@@ -69,20 +70,28 @@ export function UsersTab({ token }: { token: string }) {
 
   const handleStatusToggle = async (u: AdminUser) => {
     const nextStatus = u.status === "revoked" ? "active" : "revoked";
-    await fetch(`${API_BASE}/v1/admin/users/${u.id}`, {
-      method: "PATCH",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ status: nextStatus }),
-    });
+    await apiFetch(
+      `${API_BASE}/v1/admin/users/${u.id}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: nextStatus }),
+      },
+      token
+    );
     load();
   };
 
   const handleReview = async (reqId: string, decision: "approved" | "rejected") => {
-    await fetch(`${API_BASE}/v1/admin/access-requests/${reqId}/review`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ decision }),
-    });
+    await apiFetch(
+      `${API_BASE}/v1/admin/access-requests/${reqId}/review`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision }),
+      },
+      token
+    );
     load();
   };
 

@@ -225,7 +225,7 @@ export function DriveTab({
         return true;
       });
     }
-  }, [token]);
+  }, [authFetch]);
 
   const loadRemoteDrive = useCallback(
     async (parentId: string | null, search: string) => {
@@ -236,8 +236,7 @@ export function DriveTab({
         if (parentId) params.set("parent_id", parentId);
         if (search.trim()) params.set("search", search.trim());
         const qs = params.toString();
-        const res = await fetch(`${API_BASE}/v1/admin/drive/browse${qs ? `?${qs}` : ""}`, {
-          headers: { Authorization: `Bearer ${token}` },
+        const res = await authFetch(`${API_BASE}/v1/admin/drive/browse${qs ? `?${qs}` : ""}`, {
           cache: "no-store",
         });
         if (!res.ok) {
@@ -255,7 +254,7 @@ export function DriveTab({
         setBrowsing(false);
       }
     },
-    [token]
+    [authFetch]
   );
 
   useEffect(() => {
@@ -325,9 +324,9 @@ export function DriveTab({
     setSaving(true);
     setFeedback(null);
     try {
-      const res = await fetch(`${API_BASE}/v1/admin/drive/folders`, {
+      const res = await authFetch(`${API_BASE}/v1/admin/drive/folders`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           drive_folder_id: resolvedId,
           name: name.trim(),
@@ -353,7 +352,7 @@ export function DriveTab({
     }
   };
 
-  const handleSyncFolder = async (folder: FolderRow) => {
+  const handleSyncFolder = async (folder: FolderRow, retryErrors = false) => {
     setSyncingFolderId(folder.id);
     setSyncProgress({
       folderId: folder.id,
@@ -377,7 +376,8 @@ export function DriveTab({
     try {
       while (!stopSyncRef.current && batch < 500) {
         batch += 1;
-        const res = await authFetch(`${API_BASE}/v1/admin/drive/folders/${folder.id}/sync`, {
+        const qs = retryErrors && batch === 1 ? "?retry_errors=true" : "";
+        const res = await authFetch(`${API_BASE}/v1/admin/drive/folders/${folder.id}/sync${qs}`, {
           method: "POST",
         });
         const data = await res.json().catch(() => ({}));
@@ -656,9 +656,9 @@ export function DriveTab({
   };
 
   const handleToggleSync = async (folder: FolderRow) => {
-    await fetch(`${API_BASE}/v1/admin/drive/folders/${folder.id}`, {
+    await authFetch(`${API_BASE}/v1/admin/drive/folders/${folder.id}`, {
       method: "PATCH",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ sync_enabled: !folder.sync_enabled }),
     });
     await loadFolders();
@@ -667,9 +667,8 @@ export function DriveTab({
 
   const handleDeleteFolder = async (folder: FolderRow) => {
     if (!window.confirm(`Remover "${folder.name}" da lista de monitoramento?`)) return;
-    await fetch(`${API_BASE}/v1/admin/drive/folders/${folder.id}`, {
+    await authFetch(`${API_BASE}/v1/admin/drive/folders/${folder.id}`, {
       method: "DELETE",
-      headers: { Authorization: `Bearer ${token}` },
     });
     setOpenMenuFolderId(null);
     await loadFolders();
@@ -1258,6 +1257,18 @@ export function DriveTab({
                           {f.sync_enabled ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
                           {f.sync_enabled ? "Pausar Cron" : "Ativar Cron"}
                         </button>
+
+                        {!isLocalRef && docs.some((d) => d.folder_id === f.id && d.ingestion_status === "error") && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleSyncFolder(f, true)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-medium text-amber-300 hover:bg-amber-500/25 disabled:opacity-50"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                            Reprocessar Erros
+                          </button>
+                        )}
 
                         <button
                           type="button"

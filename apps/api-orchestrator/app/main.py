@@ -29,6 +29,7 @@ app.add_middleware(
 
 
 @app.get("/healthz", tags=["health"])
+@app.get("/v1/health", tags=["health"])
 async def healthz() -> dict:
     return {"status": "ok", "env": settings.ENV}
 

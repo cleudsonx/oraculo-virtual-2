@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any, Literal
 from uuid import UUID
 
@@ -134,6 +134,7 @@ async def save_local_webgpu_message(
         citations=body.citations,
         canvas_payload=body.canvas_payload,
     )
+    conv.updated_at = datetime.now(timezone.utc)
     db.add(msg)
     await db.commit()
     await db.refresh(msg)

@@ -157,7 +157,12 @@ export function MessageList({
               {msg.citations.length > 0 && (
                 <div className="flex flex-wrap gap-1.5 pl-6">
                   {msg.citations.map((c) => (
-                    <CitationChip key={c.chunk_id} citation={c} onSelect={onSelectCitation} />
+                    <CitationChip
+                      key={c.chunk_id}
+                      citation={c}
+                      theme={theme}
+                      onSelect={onSelectCitation}
+                    />
                   ))}
                 </div>
               )}

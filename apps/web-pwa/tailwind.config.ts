@@ -10,9 +10,9 @@ const config: Config = {
     extend: {
       colors: {
         bg: {
-          primary: "#0d0f14",
-          secondary: "#151821",
-          surface: "#1c202b",
+          primary: "var(--bg-primary)",
+          secondary: "var(--bg-secondary)",
+          surface: "var(--bg-surface)",
         },
         accent: {
           blue: "var(--color-primary, #4f8cff)",

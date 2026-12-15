@@ -48,6 +48,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const [elevateMsg, setElevateMsg] = useState<string | null>(null);
 
   const isLight = ws.theme === "light";
+  const isCompact = collapsed && !mobileOpen;
 
   useEffect(() => {
     if (!loading && (!profile || !profile.lgpd_accepted_at)) {
@@ -133,7 +134,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
         <div className="flex min-h-0 flex-1 flex-col space-y-4">
           {/* Topo: Marca + Recolher */}
           <div className="flex items-center justify-between px-1">
-            {!collapsed && (
+            {!isCompact && (
               <Link href="/" className="flex items-center gap-2.5">
                 <img
                   src={isLight ? "/icons/brand-light.png" : "/icons/brand-dark.png"}
@@ -152,15 +153,18 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
             <button
               type="button"
               onClick={() => {
-                setCollapsed((v) => !v);
-                setMobileOpen(false);
+                if (mobileOpen) {
+                  setMobileOpen(false);
+                } else {
+                  setCollapsed((v) => !v);
+                }
               }}
               className={`rounded-lg p-1.5 transition ${
                 isLight
                   ? "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
                   : "text-gray-400 hover:bg-white/5 hover:text-white"
               }`}
-              title={collapsed ? "Expandir menu" : "Recolher menu"}
+              title={isCompact ? "Expandir menu" : "Recolher menu"}
             >
               <PanelLeftClose className="h-4 w-4" />
             </button>
@@ -182,7 +186,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
               }`}
             >
               <SquarePen className="h-4 w-4 shrink-0 text-accent-blue" />
-              {!collapsed && <span>Nova conversa</span>}
+              {!isCompact && <span>Nova conversa</span>}
             </button>
 
             <Link
@@ -199,7 +203,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
               }`}
             >
               <Network className="h-4 w-4 shrink-0 text-accent-purple" />
-              {!collapsed && <span>Grafo Vivo</span>}
+              {!isCompact && <span>Grafo Vivo</span>}
             </Link>
 
             <button
@@ -219,7 +223,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
               }`}
             >
               <PanelRight className="h-4 w-4 shrink-0" />
-              {!collapsed && <span>Estúdio &amp; Raio-X</span>}
+              {!isCompact && <span>Estúdio &amp; Raio-X</span>}
             </button>
 
             {profile.role.is_admin && (
@@ -237,13 +241,13 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
                 }`}
               >
                 <ShieldAlert className="h-4 w-4 shrink-0 text-accent-blue" />
-                {!collapsed && <span>Administração</span>}
+                {!isCompact && <span>Administração</span>}
               </Link>
             )}
           </div>
 
           {/* Seções roláveis sem barra visível: Pastas Raiz (Fontes) + Conversas */}
-          {!collapsed && (
+          {!isCompact && (
             <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-0.5 no-scrollbar">
               {/* Fontes agrupadas por Pasta Raiz */}
               <div>
@@ -600,7 +604,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
           )}
 
           <div className="flex items-center justify-between gap-2 px-1">
-            {!collapsed && (
+            {!isCompact && (
               <span
                 className={`truncate text-[11px] ${
                   isLight ? "text-slate-600" : "text-gray-400"
@@ -614,7 +618,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
               type="button"
               onClick={() => setSettingsOpen((prev) => !prev)}
               className={`inline-flex items-center justify-center rounded-xl p-1.5 transition ${
-                collapsed ? "mx-auto" : ""
+                isCompact ? "mx-auto" : ""
               } ${
                 settingsOpen
                   ? "bg-accent-blue/15 text-accent-blue"
@@ -662,7 +666,13 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
         </div>
 
         {profile.is_impersonating && (
-          <div className="border-b border-amber-500/30 bg-amber-500/15 px-4 py-1.5 text-xs font-medium text-amber-200">
+          <div
+            className={`border-b px-4 py-1.5 text-xs font-medium ${
+              isLight
+                ? "border-amber-200 bg-amber-50 text-amber-800"
+                : "border-amber-500/30 bg-amber-500/15 text-amber-200"
+            }`}
+          >
             Modo &ldquo;Visualizar como&rdquo; ativo — simulando nível de acesso {profile.effective_level}.
           </div>
         )}

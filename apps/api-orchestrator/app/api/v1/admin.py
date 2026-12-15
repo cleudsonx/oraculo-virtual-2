@@ -35,6 +35,7 @@ from app.rag.embedder import get_query_embedder
 from app.rag.expander import expand_query_with_glossary
 from app.rag.extractive_composer import compose_extractive_answer
 from app.rag.retriever import retrieve_hybrid
+from app.rag.semantic_cache import invalidate_semantic_cache
 from app.services.ingestion import (
     ingest_bytes_into_folder,
     normalize_drive_folder_ref,
@@ -112,6 +113,12 @@ class SynthesisPolicyRequest(BaseModel):
 class PinSemanticCacheRequest(BaseModel):
     effective_level: int = Field(..., ge=0, le=100)
     rigor_mode: Literal["canonical", "synthesis"] = "canonical"
+    gem_slug: Literal[
+        "oraculo_literal",
+        "tutor_estudo",
+        "comparador_versoes",
+        "estruturador_roteiros",
+    ] = "oraculo_literal"
     question_text: str = Field(..., min_length=3, max_length=2000)
     answer_markdown: str = Field(..., min_length=1, max_length=32000)
     citations: list[dict[str, Any]] = Field(default_factory=list)
@@ -484,6 +491,7 @@ async def upsert_drive_folder(
         folder.mirror_drive_acl = body.mirror_drive_acl
         folder.sync_enabled = body.sync_enabled
 
+    await invalidate_semantic_cache(db)
     _log_admin_action(db, auth, "drive_folder_upserted", clean_id, body.model_dump())
     await db.commit()
     await db.refresh(folder)
@@ -493,6 +501,7 @@ async def upsert_drive_folder(
 @router.post("/drive/folders/{folder_id}/sync")
 async def sync_single_drive_folder(
     folder_id: UUID,
+    retry_errors: bool = Query(default=False),
     auth: AuthContext = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
@@ -502,7 +511,12 @@ async def sync_single_drive_folder(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Pasta não encontrada.")
 
     try:
-        result = await sync_drive_folder(db=db, folder=folder, settings=settings)
+        result = await sync_drive_folder(
+            db=db,
+            folder=folder,
+            settings=settings,
+            retry_errors=retry_errors,
+        )
     except PermissionError as exc:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -515,6 +529,7 @@ async def sync_single_drive_folder(
             detail=f"Falha ao sincronizar pasta no Google Drive ({type(exc).__name__}). Verifique os logs do servidor.",
         ) from exc
 
+    await invalidate_semantic_cache(db)
     _log_admin_action(db, auth, "drive_folder_synced", str(folder.id), result)
     await db.commit()
     return result
@@ -542,6 +557,7 @@ async def sync_all_drive_folders(
         except Exception as exc:
             results.append({"folder_id": str(folder.id), "folder_name": folder.name, "error": str(exc)})
 
+    await invalidate_semantic_cache(db)
     _log_admin_action(db, auth, "drive_sync_all", f"{len(results)} folders")
     await db.commit()
     return {"synced_folders": len(results), "results": results}
@@ -582,6 +598,7 @@ async def upload_file_to_folder(
         data=data,
         settings=settings,
     )
+    await invalidate_semantic_cache(db)
     _log_admin_action(db, auth, "drive_folder_file_uploaded", str(folder.id), {"title": filename, **result})
     await db.commit()
     return result
@@ -602,6 +619,7 @@ async def update_drive_folder(
     for field_name, val in updates.items():
         setattr(folder, field_name, val)
 
+    await invalidate_semantic_cache(db)
     _log_admin_action(db, auth, "drive_folder_updated", str(folder.id), updates)
     await db.commit()
     await db.refresh(folder)
@@ -628,6 +646,7 @@ async def delete_drive_folder(
 
     folder_name = folder.name
     await db.delete(folder)
+    await invalidate_semantic_cache(db)
     _log_admin_action(db, auth, "drive_folder_deleted", str(folder_id), {"name": folder_name})
     await db.commit()
     return {"ok": True}
@@ -805,6 +824,7 @@ async def pin_semantic_cache_answer(
     entry = SemanticCache(
         effective_level=body.effective_level,
         rigor_mode=body.rigor_mode,
+        gem_slug=body.gem_slug,
         question_text=body.question_text,
         question_embedding=q_emb,
         answer_markdown=body.answer_markdown,
@@ -844,6 +864,7 @@ async def create_glossary_term(
         active=body.active,
     )
     db.add(term)
+    await invalidate_semantic_cache(db)
     _log_admin_action(db, auth, "glossary_created", body.canonical_term)
     await db.commit()
     await db.refresh(term)
@@ -860,6 +881,7 @@ async def delete_glossary_term(
     if term is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Termo não encontrado.")
     await db.delete(term)
+    await invalidate_semantic_cache(db)
     _log_admin_action(db, auth, "glossary_deleted", str(term_id))
     await db.commit()
     return {"ok": True}

@@ -3,12 +3,15 @@ import type { MetadataRoute } from "next";
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
 
 export default async function manifest(): Promise<MetadataRoute.Manifest> {
-  let appName = "Acervo Vivo IA";
+  let appName = "Oráculo Virtual";
   let subtitle = "Inteligência Doutrinária";
   let primaryColor = "#4f8cff";
 
   try {
-    const res = await fetch(`${API_BASE}/v1/public/branding`, { cache: "no-store" });
+    const res = await fetch(`${API_BASE}/v1/public/branding`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(2500),
+    });
     if (res.ok) {
       const data = await res.json();
       appName = data.white_label?.app_name ?? appName;

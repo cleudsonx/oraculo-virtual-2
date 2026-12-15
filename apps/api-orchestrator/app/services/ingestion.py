@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import re
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from itertools import combinations
@@ -481,26 +482,110 @@ async def _update_graph_from_glossary(
 
 
 async def rebuild_knowledge_graph(db: AsyncSession) -> dict[str, int]:
-    """Reconstrói nós e arestas do Grafo Vivo a partir de todos os documentos indexados."""
+    """Reconstrói nós e arestas do Grafo Vivo de forma idempotente e sem queries N+1."""
     from sqlalchemy import func
+
+    # Limpa vínculos e arestas antes de recalcular para evitar acúmulo infinito de pesos e nós órfãos
+    await db.execute(delete(GraphEdge))
+    await db.execute(delete(GraphDocumentConcept))
 
     docs = (
         await db.execute(select(Document).where(Document.ingestion_status == "indexed"))
     ).scalars().all()
+    if not docs:
+        await db.commit()
+        return {"documents_processed": 0, "concepts": 0, "edges": 0}
 
+    terms = (
+        await db.execute(select(GlossaryTerm).where(GlossaryTerm.active.is_(True)))
+    ).scalars().all()
+
+    doc_ids = [d.id for d in docs]
+    chunk_rows = (
+        await db.execute(
+            select(DocumentChunk.document_id, DocumentChunk.content)
+            .where(DocumentChunk.document_id.in_(doc_ids))
+            .order_by(DocumentChunk.document_id, DocumentChunk.chunk_index.asc())
+        )
+    ).all()
+    chunks_by_doc: dict[Any, list[str]] = {}
+    for doc_id, content in chunk_rows:
+        chunks_by_doc.setdefault(doc_id, []).append(content)
+
+    existing_concepts = {
+        c.name: c
+        for c in (await db.execute(select(GraphConcept))).scalars().all()
+    }
+
+    doc_concept_rows: list[GraphDocumentConcept] = []
+    edge_weights: Counter[tuple[Any, Any]] = Counter()
     processed = 0
+
     for doc in docs:
-        chunk_texts = (
-            await db.execute(
-                select(DocumentChunk.content)
-                .where(DocumentChunk.document_id == doc.id)
-                .order_by(DocumentChunk.chunk_index.asc())
-            )
-        ).scalars().all()
+        chunk_texts = chunks_by_doc.get(doc.id)
         if not chunk_texts:
             continue
-        await _update_graph_from_glossary(db, doc, "\n\n".join(chunk_texts))
         processed += 1
+        full_text = "\n\n".join(chunk_texts)
+        norm_text = full_text.casefold()
+
+        doc_concepts: list[tuple[GraphConcept, float]] = []
+        seen_names: set[str] = set()
+
+        for term in terms:
+            candidates = [term.canonical_term, *(term.variants or [])]
+            if any(c.casefold() in norm_text for c in candidates if c):
+                concept = existing_concepts.get(term.canonical_term)
+                if concept is None:
+                    concept = GraphConcept(
+                        name=term.canonical_term,
+                        category="glossario",
+                        summary=term.definition,
+                    )
+                    db.add(concept)
+                    await db.flush()
+                    existing_concepts[term.canonical_term] = concept
+                if term.canonical_term not in seen_names:
+                    seen_names.add(term.canonical_term)
+                    doc_concepts.append((concept, 0.900))
+
+        for auto_name, auto_summary in _extract_auto_concepts(doc.title, full_text):
+            concept = existing_concepts.get(auto_name)
+            if concept is None:
+                concept = GraphConcept(
+                    name=auto_name,
+                    category="conceito",
+                    summary=auto_summary,
+                )
+                db.add(concept)
+                await db.flush()
+                existing_concepts[auto_name] = concept
+            if auto_name not in seen_names:
+                seen_names.add(auto_name)
+                doc_concepts.append((concept, 0.780))
+
+        for concept, relevance in doc_concepts:
+            doc_concept_rows.append(
+                GraphDocumentConcept(
+                    concept_id=concept.id,
+                    document_id=doc.id,
+                    relevance=relevance,
+                )
+            )
+
+        for (c1, _), (c2, _) in combinations(doc_concepts, 2):
+            src, dst = (c1.id, c2.id) if str(c1.id) < str(c2.id) else (c2.id, c1.id)
+            edge_weights[(src, dst)] += 1
+
+    if doc_concept_rows:
+        db.add_all(doc_concept_rows)
+    if edge_weights:
+        db.add_all(
+            [
+                GraphEdge(source_concept_id=src, target_concept_id=dst, cooccurrence_weight=weight)
+                for (src, dst), weight in edge_weights.items()
+            ]
+        )
 
     await db.commit()
     concepts_count = (await db.execute(select(func.count(GraphConcept.id)))).scalar_one()
@@ -807,6 +892,7 @@ async def sync_drive_folder(
     db: AsyncSession,
     folder: DriveFolder,
     settings: Settings,
+    retry_errors: bool = False,
 ) -> dict[str, Any]:
     """Sincroniza uma pasta do Google Drive (ou gera amostra determinística em ENV=test)."""
     if settings.ENV == "test":
@@ -858,6 +944,15 @@ async def sync_drive_folder(
 
     clean_id, extracted_rk = normalize_drive_folder_ref(folder.drive_folder_id)
     effective_rk = folder.resource_key or extracted_rk
+
+    if retry_errors:
+        await db.execute(
+            delete(Document).where(
+                Document.folder_id == folder.id,
+                Document.ingestion_status == "error",
+            )
+        )
+        await db.commit()
 
     existing_docs = (
         await db.execute(select(Document).where(Document.ingestion_status == "indexed"))

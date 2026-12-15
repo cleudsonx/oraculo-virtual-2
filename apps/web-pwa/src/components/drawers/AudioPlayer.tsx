@@ -9,16 +9,19 @@ export function AudioPlayer({
   documentId,
   startSecond,
   impersonateLevel,
+  theme = "dark",
 }: {
   token: string;
   documentId: string;
   startSecond: number | null;
   impersonateLevel: number | null;
+  theme?: "dark" | "light";
 }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [signedUrl, setSignedUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const isLight = theme === "light";
 
   useEffect(() => {
     let active = true;
@@ -47,7 +50,13 @@ export function AudioPlayer({
 
   if (loading) {
     return (
-      <div className="flex items-center gap-2 rounded-xl border border-white/10 bg-bg-surface p-3 text-xs text-gray-400">
+      <div
+        className={`flex items-center gap-2 rounded-xl border p-3 text-xs ${
+          isLight
+            ? "border-slate-200 bg-slate-50 text-slate-600"
+            : "border-white/10 bg-bg-surface text-gray-400"
+        }`}
+      >
         <Loader2 className="h-4 w-4 animate-spin" />
         Gerando URL assinada temporária...
       </div>
@@ -56,14 +65,22 @@ export function AudioPlayer({
 
   if (error || !signedUrl) {
     return (
-      <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
+      <div
+        className={`rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs ${
+          isLight ? "text-red-700" : "text-red-300"
+        }`}
+      >
         {error ?? "Mídia indisponível."}
       </div>
     );
   }
 
   return (
-    <div className="space-y-2 rounded-xl border border-white/10 bg-bg-surface p-3">
+    <div
+      className={`space-y-2 rounded-xl border p-3 ${
+        isLight ? "border-slate-200 bg-slate-50" : "border-white/10 bg-bg-surface"
+      }`}
+    >
       <div className="flex items-center gap-1.5 text-xs font-medium text-accent-purple">
         <Volume2 className="h-4 w-4" />
         Player de Áudio (trecho em {startSecond ?? 0}s)

@@ -2,7 +2,7 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { onIdTokenChanged, signInWithPopup, signOut as fbSignOut, type User as FirebaseUser } from "firebase/auth";
-import { acceptLgpd, fetchMe } from "@/lib/api";
+import { acceptLgpd, fetchMe, setTokenRefresher } from "@/lib/api";
 import { getFirebaseAuth, googleProvider } from "@/lib/firebase";
 import type { UserProfile } from "@/lib/types";
 
@@ -153,6 +153,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     },
     [firebaseUser, token]
   );
+
+  useEffect(() => {
+    setTokenRefresher(getFreshToken);
+    return () => setTokenRefresher(null);
+  }, [getFreshToken]);
 
   return (
     <AuthContext.Provider

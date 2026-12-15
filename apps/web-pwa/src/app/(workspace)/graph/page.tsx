@@ -4,15 +4,18 @@ import { useEffect, useState } from "react";
 import { Network } from "lucide-react";
 import { fetchKnowledgeGraph } from "@/lib/api";
 import { useAuth } from "@/hooks/useAuth";
+import { useWorkspace } from "@/hooks/useWorkspace";
 import type { GraphNode, KnowledgeGraphData } from "@/lib/types";
 import { KnowledgeGraphCanvas } from "@/components/graph/KnowledgeGraphCanvas";
 import { NodeInspector } from "@/components/graph/NodeInspector";
 
 export default function GraphPage() {
   const { token, impersonateLevel } = useAuth();
+  const ws = useWorkspace();
   const [data, setData] = useState<KnowledgeGraphData>({ nodes: [], edges: [] });
   const [selected, setSelected] = useState<GraphNode | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const isLight = ws.theme === "light";
 
   useEffect(() => {
     if (!token) return;
@@ -25,28 +28,42 @@ export default function GraphPage() {
   }, [impersonateLevel, token]);
 
   return (
-    <div className="mx-auto max-w-5xl space-y-4">
-      <div className="flex items-center gap-2">
-        <Network className="h-5 w-5 text-accent-purple" />
-        <h1 className="text-lg font-semibold text-white">Grafo Vivo Determinístico</h1>
-      </div>
-
-      {error && (
-        <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
-          {error}
+    <div className="h-full overflow-y-auto p-4 sm:p-6">
+      <div className="mx-auto max-w-5xl space-y-4">
+        <div className="flex items-center gap-2">
+          <Network className="h-5 w-5 text-accent-purple" />
+          <h1 className={`text-lg font-semibold ${isLight ? "text-slate-900" : "text-white"}`}>
+            Grafo Vivo Determinístico
+          </h1>
         </div>
-      )}
 
-      <div className="grid gap-4 lg:grid-cols-3">
-        <div className="lg:col-span-2">
-          <KnowledgeGraphCanvas
-            nodes={data.nodes}
+        {error && (
+          <div
+            className={`rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs ${
+              isLight ? "text-red-700" : "text-red-300"
+            }`}
+          >
+            {error}
+          </div>
+        )}
+
+        <div className="grid gap-4 lg:grid-cols-3">
+          <div className="lg:col-span-2">
+            <KnowledgeGraphCanvas
+              nodes={data.nodes}
+              edges={data.edges}
+              selectedNodeId={selected?.id ?? null}
+              theme={ws.theme}
+              onSelectNode={setSelected}
+            />
+          </div>
+          <NodeInspector
+            node={selected}
             edges={data.edges}
-            selectedNodeId={selected?.id ?? null}
-            onSelectNode={setSelected}
+            allNodes={data.nodes}
+            theme={ws.theme}
           />
         </div>
-        <NodeInspector node={selected} edges={data.edges} allNodes={data.nodes} />
       </div>
     </div>
   );

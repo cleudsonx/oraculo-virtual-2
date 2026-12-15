@@ -4,7 +4,7 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import SemanticCache
@@ -38,6 +38,7 @@ async def lookup_semantic_cache(
     query_embedding: list[float],
     effective_level: int,
     rigor_mode: str,
+    gem_slug: str = "oraculo_literal",
     threshold: float = 0.94,
 ) -> SemanticCacheHit | None:
     dialect_name = db.bind.dialect.name if db.bind is not None else "sqlite"
@@ -52,6 +53,7 @@ async def lookup_semantic_cache(
                     FROM semantic_cache
                     WHERE effective_level = :effective_level
                       AND rigor_mode = :rigor_mode
+                      AND gem_slug = :gem_slug
                       AND (1 - (question_embedding <=> CAST(:q_emb AS vector))) >= :threshold
                     ORDER BY is_curated_pin DESC, sim DESC
                     LIMIT 1;
@@ -61,6 +63,7 @@ async def lookup_semantic_cache(
                     "q_emb": _format_pgvector(query_embedding),
                     "effective_level": effective_level,
                     "rigor_mode": rigor_mode,
+                    "gem_slug": gem_slug,
                     "threshold": threshold,
                 },
             )
@@ -81,12 +84,13 @@ async def lookup_semantic_cache(
             similarity=float(row["sim"]),
         )
 
-    # Fallback SQLite para testes unitários mantendo isolamento estrito por effective_level e rigor_mode
+    # Fallback SQLite para testes unitários mantendo isolamento estrito por effective_level, rigor_mode e gem_slug
     rows = (
         await db.execute(
             select(SemanticCache).where(
                 SemanticCache.effective_level == effective_level,
                 SemanticCache.rigor_mode == rigor_mode,
+                SemanticCache.gem_slug == gem_slug,
             )
         )
     ).scalars().all()
@@ -126,6 +130,7 @@ async def store_semantic_cache(
     answer_markdown: str,
     citations: list[dict[str, Any]],
     has_restricted_folder_acl: bool,
+    gem_slug: str = "oraculo_literal",
 ) -> SemanticCache | None:
     """Grava no cache apenas se não houver pasta mirror_drive_acl=TRUE e houver citações."""
     if has_restricted_folder_acl or not citations:
@@ -134,6 +139,7 @@ async def store_semantic_cache(
     entry = SemanticCache(
         effective_level=effective_level,
         rigor_mode=rigor_mode,
+        gem_slug=gem_slug,
         question_text=question_text,
         question_embedding=query_embedding,
         answer_markdown=answer_markdown,
@@ -144,3 +150,9 @@ async def store_semantic_cache(
     await db.commit()
     await db.refresh(entry)
     return entry
+
+
+async def invalidate_semantic_cache(db: AsyncSession) -> int:
+    """Invalida entradas do Cache Semântico após alterações de ACL, pastas, reindexação ou glossário."""
+    res = await db.execute(delete(SemanticCache))
+    return int(res.rowcount or 0)

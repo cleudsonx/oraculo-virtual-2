@@ -57,6 +57,7 @@ _HYBRID_SQL = text(
         JOIN drive_folders f ON f.id = d.folder_id
         WHERE d.ingestion_status = 'indexed'
           AND f.sync_enabled = TRUE
+          AND (:filter_docs = FALSE OR d.id = ANY(CAST(:document_ids AS uuid[])))
           AND (
               (f.mirror_drive_acl = FALSE AND f.min_access_level <= :effective_level)
               OR (f.mirror_drive_acl = TRUE AND (
@@ -143,10 +144,12 @@ async def retrieve_hybrid(
                     "effective_level": effective_level,
                     "is_admin": effective_is_admin,
                     "user_email": user_email,
+                    "filter_docs": allowed_id_set is not None,
+                    "document_ids": [str(uid) for uid in allowed_id_set] if allowed_id_set else [],
                     "query_embedding": _format_pgvector(query_embedding),
                     "expanded_query": expanded_query,
                     "raw_query": raw_query,
-                    "top_k": top_k * 2 if allowed_id_set is not None else top_k,
+                    "top_k": top_k,
                 },
             )
         ).mappings().all()

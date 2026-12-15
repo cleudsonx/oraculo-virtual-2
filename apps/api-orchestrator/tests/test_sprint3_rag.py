@@ -390,3 +390,99 @@ async def test_graph_endpoint_respects_acl(
     assert "Passe Magnético" in node_names
     assert "Diretriz Sigilosa" not in node_names
     assert data["edges"] == []
+
+
+@pytest.mark.asyncio
+async def test_semantic_cache_isolated_by_gem_and_invalidated_on_acl_change(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    await _seed_corpus(db_session)
+    embedder = get_query_embedder()
+    q = "Explique o passe magnético"
+
+    db_session.add(
+        SemanticCache(
+            effective_level=10,
+            rigor_mode="synthesis",
+            gem_slug="tutor_estudo",
+            question_text=q,
+            question_embedding=embedder.embed_query(q),
+            answer_markdown="RESPOSTA_TUTOR_ESTUDO [1]",
+            citations=[{"index": 1, "title": "Manual de Passe"}],
+        )
+    )
+    await db_session.commit()
+
+    # Gem diferente NÃO pode reutilizar cache de outro Gem (usa WebGPU pronto para evitar Workers AI externo)
+    resp_other_gem = await client.post(
+        "/v1/chat/stream",
+        headers={"Authorization": "Bearer test:uid-gem1:gem1@exemplo.com"},
+        json={
+            "message": q,
+            "rigor_mode": "synthesis",
+            "gem_slug": "estruturador_roteiros",
+            "client_webgpu_ready": True,
+        },
+    )
+    assert resp_other_gem.status_code == 200
+    assert "RESPOSTA_TUTOR_ESTUDO" not in resp_other_gem.text
+
+    # Mesmo Gem recebe cache hit imediato
+    resp_same_gem = await client.post(
+        "/v1/chat/stream",
+        headers={"Authorization": "Bearer test:uid-gem2:gem2@exemplo.com"},
+        json={
+            "message": q,
+            "rigor_mode": "synthesis",
+            "gem_slug": "tutor_estudo",
+            "client_webgpu_ready": True,
+        },
+    )
+    assert resp_same_gem.status_code == 200
+    assert "RESPOSTA_TUTOR_ESTUDO" in resp_same_gem.text
+
+    # Alteração administrativa de pasta/ACL invalida o semantic_cache
+    admin_role = (await db_session.execute(select(Role).where(Role.slug == "admin"))).scalar_one()
+    db_session.add(
+        User(
+            firebase_uid="uid-admin-gem",
+            email="admin-gem@exemplo.com",
+            full_name="Admin Gem",
+            role_id=admin_role.id,
+            status="active",
+        )
+    )
+    await db_session.commit()
+
+    admin_resp = await client.post(
+        "/v1/admin/drive/folders",
+        headers={"Authorization": "Bearer test:uid-admin-gem:admin-gem@exemplo.com"},
+        json={
+            "drive_folder_id": "fld-public",
+            "name": "Acervo Geral",
+            "min_access_level": 20,
+            "authority_weight": 3,
+            "mirror_drive_acl": False,
+            "sync_enabled": True,
+        },
+    )
+    assert admin_resp.status_code == 201
+    remaining_cache = (await db_session.execute(select(SemanticCache))).scalars().all()
+    assert remaining_cache == []
+
+
+@pytest.mark.asyncio
+async def test_rebuild_knowledge_graph_is_idempotent(
+    db_session: AsyncSession,
+) -> None:
+    from app.services.ingestion import rebuild_knowledge_graph
+
+    await _seed_corpus(db_session)
+    first = await rebuild_knowledge_graph(db_session)
+    second = await rebuild_knowledge_graph(db_session)
+
+    assert first["documents_processed"] == second["documents_processed"]
+    assert first["edges"] == second["edges"]
+    edges = (await db_session.execute(select(GraphEdge))).scalars().all()
+    assert all(e.cooccurrence_weight == 1 for e in edges)
+

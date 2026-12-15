@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useState } from "react";
-import { API_BASE, fetchConversationMessages, saveLocalWebGPUMessage } from "@/lib/api";
+import { API_BASE, apiFetch, fetchConversationMessages, saveLocalWebGPUMessage } from "@/lib/api";
 import { streamWebGPUSynthesis } from "@/lib/webgpuSynthesizer";
 import type { ChatMessageItem, CitationItem, GemSlug, RigorMode } from "@/lib/types";
 
@@ -35,7 +35,7 @@ export function useChatStream(token: string | null, impersonateLevel: number | n
       gemSlug: GemSlug;
       webgpuReady: boolean;
       documentIds?: string[];
-      onDone?: () => void;
+      onDone?: (finalText?: string) => void;
     }) => {
       if (!token || !params.text.trim() || streaming) return;
 
@@ -66,20 +66,25 @@ export function useChatStream(token: string | null, impersonateLevel: number | n
         const consumeChatStream = async (
           clientWebgpuReady: boolean,
           targetConvId: string | null
-        ): Promise<{ system_prompt: string; context_text: string } | null> => {
-          const res = await fetch(`${API_BASE}/v1/chat/stream`, {
-            method: "POST",
-            headers,
-            body: JSON.stringify({
-              conversation_id: targetConvId,
-              message: params.text,
-              rigor_mode: params.rigorMode,
-              gem_slug: params.gemSlug,
-              client_webgpu_ready: clientWebgpuReady,
-              document_ids:
-                params.documentIds && params.documentIds.length > 0 ? params.documentIds : undefined,
-            }),
-          });
+        ): Promise<{ system_prompt: string; context_text: string; fullText: string } | null> => {
+          const res = await apiFetch(
+            `${API_BASE}/v1/chat/stream`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                conversation_id: targetConvId,
+                message: params.text,
+                rigor_mode: params.rigorMode,
+                gem_slug: params.gemSlug,
+                client_webgpu_ready: clientWebgpuReady,
+                document_ids:
+                  params.documentIds && params.documentIds.length > 0 ? params.documentIds : undefined,
+              }),
+            },
+            token,
+            impersonateLevel
+          );
 
           if (!res.ok || !res.body) {
             const errBody = await res.json().catch(() => ({}));
@@ -89,7 +94,8 @@ export function useChatStream(token: string | null, impersonateLevel: number | n
           const reader = res.body.getReader();
           const decoder = new TextDecoder();
           let buffer = "";
-          let pendingWebgpu: { system_prompt: string; context_text: string } | null = null;
+          let accumulatedText = "";
+          let pendingWebgpu: { system_prompt: string; context_text: string; fullText: string } | null = null;
 
           while (true) {
             const { done, value } = await reader.read();
@@ -110,7 +116,9 @@ export function useChatStream(token: string | null, impersonateLevel: number | n
               if (!evName || !evDataStr) continue;
 
               const payload = JSON.parse(evDataStr);
-              if (evName === "citations") {
+              if (evName === "error") {
+                throw new Error(payload.detail ?? "Erro ao processar consulta no servidor.");
+              } else if (evName === "citations") {
                 activeConvId = payload.conversation_id ?? activeConvId;
                 if (activeConvId) setConversationId(activeConvId);
                 latestCitations = payload.citations ?? [];
@@ -119,6 +127,7 @@ export function useChatStream(token: string | null, impersonateLevel: number | n
                 );
               } else if (evName === "token") {
                 const tok = String(payload.token ?? "");
+                accumulatedText += tok;
                 setMessages((prev) =>
                   prev.map((m) => (m.id === assistantMsgId ? { ...m, content: m.content + tok } : m))
                 );
@@ -128,6 +137,7 @@ export function useChatStream(token: string | null, impersonateLevel: number | n
                 pendingWebgpu = {
                   system_prompt: payload.system_prompt,
                   context_text: payload.context_text,
+                  fullText: "",
                 };
               } else if (evName === "done") {
                 setMessages((prev) =>
@@ -145,16 +155,18 @@ export function useChatStream(token: string | null, impersonateLevel: number | n
             }
           }
 
-          return pendingWebgpu;
+          if (pendingWebgpu) return pendingWebgpu;
+          return { system_prompt: "", context_text: "", fullText: accumulatedText };
         };
 
-        const webgpuCtx = await consumeChatStream(params.webgpuReady, conversationId);
+        const streamResult = await consumeChatStream(params.webgpuReady, conversationId);
+        let completedText = streamResult?.fullText ?? "";
 
-        if (webgpuCtx && activeConvId) {
+        if (streamResult && streamResult.system_prompt && activeConvId) {
           try {
             const finalText = await streamWebGPUSynthesis(
-              webgpuCtx.system_prompt,
-              webgpuCtx.context_text,
+              streamResult.system_prompt,
+              streamResult.context_text,
               params.text,
               (partial) => {
                 setMessages((prev) =>
@@ -162,6 +174,7 @@ export function useChatStream(token: string | null, impersonateLevel: number | n
                 );
               }
             );
+            completedText = finalText;
             const saved = await saveLocalWebGPUMessage(
               token,
               activeConvId,
@@ -181,11 +194,12 @@ export function useChatStream(token: string | null, impersonateLevel: number | n
             setMessages((prev) =>
               prev.map((m) => (m.id === assistantMsgId ? { ...m, content: "" } : m))
             );
-            await consumeChatStream(false, activeConvId);
+            const fallbackRes = await consumeChatStream(false, activeConvId);
+            completedText = fallbackRes?.fullText ?? "";
           }
         }
 
-        params.onDone?.();
+        params.onDone?.(completedText);
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Erro ao processar consulta.";
         setError(msg);

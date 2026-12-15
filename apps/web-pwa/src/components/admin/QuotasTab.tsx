@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Cpu, Save, Sliders } from "lucide-react";
-import { API_BASE } from "@/lib/api";
+import { API_BASE, apiFetch } from "@/lib/api";
 
 interface RoleCap {
   slug: string;
@@ -28,10 +28,7 @@ export function QuotasTab({ token }: { token: string }) {
   const [roles, setRoles] = useState<RoleCap[]>([]);
 
   const load = useCallback(async () => {
-    const res = await fetch(`${API_BASE}/v1/admin/quotas`, {
-      headers: { Authorization: `Bearer ${token}` },
-      cache: "no-store",
-    });
+    const res = await apiFetch(`${API_BASE}/v1/admin/quotas`, { cache: "no-store" }, token);
     if (res.ok) {
       const data = await res.json();
       setEngineCounts(data.engine_counts ?? {});
@@ -46,22 +43,30 @@ export function QuotasTab({ token }: { token: string }) {
 
   const handleSavePolicy = async (next: typeof policy) => {
     setPolicy(next);
-    await fetch(`${API_BASE}/v1/admin/settings/synthesis-policy`, {
-      method: "PUT",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify(next),
-    });
+    await apiFetch(
+      `${API_BASE}/v1/admin/settings/synthesis-policy`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(next),
+      },
+      token
+    );
   };
 
   const handleSaveCap = async (role: RoleCap) => {
-    await fetch(`${API_BASE}/v1/admin/roles/${role.slug}/caps`, {
-      method: "PATCH",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        daily_extractive_cap: role.daily_extractive_cap,
-        daily_workers_ai_cap: role.daily_workers_ai_cap,
-      }),
-    });
+    await apiFetch(
+      `${API_BASE}/v1/admin/roles/${role.slug}/caps`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          daily_extractive_cap: role.daily_extractive_cap,
+          daily_workers_ai_cap: role.daily_workers_ai_cap,
+        }),
+      },
+      token
+    );
     load();
   };
 

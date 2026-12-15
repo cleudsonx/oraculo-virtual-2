@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { BookOpen, Flag, Pin, Play } from "lucide-react";
-import { API_BASE } from "@/lib/api";
+import { API_BASE, apiFetch } from "@/lib/api";
 
 interface FlagRow {
   id: string;
@@ -38,10 +38,7 @@ export function QualityTab({ token }: { token: string }) {
   const [definition, setDefinition] = useState("");
 
   const load = useCallback(async () => {
-    const res = await fetch(`${API_BASE}/v1/admin/quality`, {
-      headers: { Authorization: `Bearer ${token}` },
-      cache: "no-store",
-    });
+    const res = await apiFetch(`${API_BASE}/v1/admin/quality`, { cache: "no-store" }, token);
     if (res.ok) {
       const data = await res.json();
       setFlags(data.flags ?? []);
@@ -56,16 +53,20 @@ export function QualityTab({ token }: { token: string }) {
 
   const handlePinCache = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await fetch(`${API_BASE}/v1/admin/semantic-cache/pin`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        effective_level: pinLevel,
-        rigor_mode: "canonical",
-        question_text: pinQ,
-        answer_markdown: pinAns,
-      }),
-    });
+    const res = await apiFetch(
+      `${API_BASE}/v1/admin/semantic-cache/pin`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          effective_level: pinLevel,
+          rigor_mode: "canonical",
+          question_text: pinQ,
+          answer_markdown: pinAns,
+        }),
+      },
+      token
+    );
     if (res.ok) {
       setPinQ("");
       setPinAns("");
@@ -75,15 +76,19 @@ export function QualityTab({ token }: { token: string }) {
 
   const handleCreateGlossary = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await fetch(`${API_BASE}/v1/admin/glossary`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        canonical_term: term,
-        variants: variants.split(",").map((v) => v.trim()).filter(Boolean),
-        definition,
-      }),
-    });
+    const res = await apiFetch(
+      `${API_BASE}/v1/admin/glossary`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          canonical_term: term,
+          variants: variants.split(",").map((v) => v.trim()).filter(Boolean),
+          definition,
+        }),
+      },
+      token
+    );
     if (res.ok) {
       setTerm("");
       setVariants("");
@@ -93,10 +98,7 @@ export function QualityTab({ token }: { token: string }) {
   };
 
   const handleRunRegression = async () => {
-    await fetch(`${API_BASE}/v1/admin/regression/run`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    await apiFetch(`${API_BASE}/v1/admin/regression/run`, { method: "POST" }, token);
     load();
   };
 

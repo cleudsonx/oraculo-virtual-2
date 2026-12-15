@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { ArrowUp, Cpu, Plus, ShieldCheck, Sparkles } from "lucide-react";
 import type { GemSlug, RigorMode } from "@/lib/types";
 
@@ -18,6 +18,7 @@ export function Composer({
   selectedSourcesCount,
   totalSourcesCount,
   onToggleSources,
+  sourcesMenu,
   onSend,
   disabled,
 }: {
@@ -34,6 +35,7 @@ export function Composer({
   selectedSourcesCount: number;
   totalSourcesCount: number;
   onToggleSources: () => void;
+  sourcesMenu?: ReactNode;
   onSend: (text: string) => void;
   disabled?: boolean;
 }) {
@@ -48,14 +50,16 @@ export function Composer({
   };
 
   return (
-    <form
-      onSubmit={handleSubmit}
-      className={`mx-auto w-full max-w-3xl rounded-[26px] border px-4 py-2.5 shadow-2xl backdrop-blur ${
-        isLight
-          ? "border-slate-200 bg-white/95 shadow-[0_8px_30px_rgba(15,23,42,0.08)]"
-          : "border-white/15 bg-[#1b1c20]/95"
-      }`}
-    >
+    <div className="relative mx-auto w-full max-w-3xl">
+      {sourcesMenu}
+      <form
+        onSubmit={handleSubmit}
+        className={`w-full rounded-[26px] border px-4 py-2.5 shadow-2xl backdrop-blur ${
+          isLight
+            ? "border-slate-200 bg-white/95 shadow-[0_8px_30px_rgba(15,23,42,0.08)]"
+            : "border-white/15 bg-[#1b1c20]/95"
+        }`}
+      >
       <div className="flex items-end gap-2">
         <button
           type="button"
@@ -180,6 +184,7 @@ export function Composer({
           </span>
         )}
       </div>
-    </form>
+      </form>
+    </div>
   );
 }
