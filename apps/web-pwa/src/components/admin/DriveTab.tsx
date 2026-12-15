@@ -759,7 +759,12 @@ export function DriveTab({
             <div className="inline-flex rounded-xl border border-white/10 bg-bg-primary p-1">
               <button
                 type="button"
-                onClick={() => setMode("explore")}
+                onClick={() => {
+                  setMode("explore");
+                  setBreadcrumbs([{ id: null, name: "Raiz" }]);
+                  setSearchTerm("");
+                  loadRemoteDrive(null, "");
+                }}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
                   mode === "explore"
                     ? "bg-accent-blue text-white"

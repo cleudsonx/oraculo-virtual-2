@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Check, Copy, Flag, PanelRightOpen, Sparkles } from "lucide-react";
 import type { ChatMessageItem, CitationItem } from "@/lib/types";
 import { CitationChip } from "./CitationChip";
+import { RichMarkdown } from "./RichMarkdown";
 
 const ENGINE_LABELS: Record<string, string> = {
   extractive: "Extrativo • 0% Alucinação",
@@ -138,8 +139,19 @@ export function MessageList({
                 )}
               </div>
 
-              <div className="whitespace-pre-wrap break-words pl-6">
-                {msg.content || (streaming ? "Consultando fontes autorizadas..." : "")}
+              <div className="pl-6">
+                {msg.content ? (
+                  <RichMarkdown
+                    content={msg.content}
+                    theme={theme}
+                    citations={msg.citations}
+                    onSelectCitation={onSelectCitation}
+                  />
+                ) : streaming ? (
+                  <span className={isLight ? "text-slate-500" : "text-gray-400"}>
+                    Consultando fontes autorizadas...
+                  </span>
+                ) : null}
               </div>
 
               {msg.citations.length > 0 && (

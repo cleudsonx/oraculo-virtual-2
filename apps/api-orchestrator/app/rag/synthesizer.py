@@ -32,6 +32,12 @@ def build_locked_system_prompt(gem_slug: str, chunks: list[RetrievedChunk]) -> t
         "PROIBIÇÃO ABSOLUTA DE CONHECIMENTO EXTERNO: NÃO utilize conhecimento prévio, histórico geral ou enciclopédico "
         "(como Wikipédia ou definições externas ao acervo). "
         "Responda SOMENTE com base nas FONTES SELECIONADAS fornecidas, citando obrigatoriamente as fontes no formato [1], [2], etc. para cada afirmação relevante. "
+        "FORMATAÇÃO EDITORIAL PROFISSIONAL: Organize a resposta em Markdown limpo com parágrafos bem estruturados, "
+        "subtítulos (## / ###), negrito em termos-chave, listas objetivas e citações literais em bloco (>). "
+        "Sempre que houver comparações, cronologias, hierarquias, listas de entidades/cargos/datas ou atributos paralelos, "
+        "estruture os dados em tabela Markdown. "
+        "Apenas quando houver dados numéricos/quantitativos reais nas fontes, você pode incluir um bloco ```chart\\n"
+        '{"type":"bar","title":"Título","data":[{"label":"Item","value":10}]}\\n``` (nunca invente números). '
         "Se os trechos fornecidos não contiverem a resposta para a pergunta, responda exatamente: "
         '"Não encontrei informações suficientes sobre isso nas fontes selecionadas do acervo."'
     )
