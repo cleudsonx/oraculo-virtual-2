@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Check, Copy, Flag, PanelRightOpen, Sparkles } from "lucide-react";
+import { ArrowUpRight, Check, Copy, Flag, PanelRightOpen, Sparkles } from "lucide-react";
 import type { ChatMessageItem, CitationItem } from "@/lib/types";
 import { CitationChip } from "./CitationChip";
 import { RichMarkdown } from "./RichMarkdown";
@@ -102,7 +102,7 @@ export function MessageList({
 
   return (
     <div className="mx-auto w-full max-w-3xl flex-1 space-y-6 overflow-y-auto px-2 py-6 no-scrollbar">
-      {messages.map((msg) => (
+      {messages.map((msg, msgIdx) => (
         <div
           key={msg.id}
           className={`flex flex-col ${msg.role === "user" ? "items-end" : "items-start"}`}
@@ -213,6 +213,38 @@ export function MessageList({
                   )}
                 </div>
               )}
+
+              {!streaming &&
+                msgIdx === messages.length - 1 &&
+                msg.suggestions &&
+                msg.suggestions.length > 0 && (
+                  <div className="space-y-1.5 pl-6 pt-1">
+                    <div
+                      className={`text-[10px] font-semibold uppercase tracking-wider ${
+                        isLight ? "text-slate-400" : "text-gray-500"
+                      }`}
+                    >
+                      Aprofundar no acervo
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {msg.suggestions.map((q) => (
+                        <button
+                          key={q}
+                          type="button"
+                          onClick={() => onSuggestPrompt(q)}
+                          className={`inline-flex items-center gap-1 rounded-full border px-3 py-1 text-[11px] transition ${
+                            isLight
+                              ? "border-slate-200 bg-white text-slate-700 hover:border-accent-blue/50 hover:bg-blue-50/70"
+                              : "border-white/10 bg-white/[0.04] text-gray-300 hover:border-accent-blue/50 hover:bg-white/10"
+                          }`}
+                        >
+                          <span>{q}</span>
+                          <ArrowUpRight className="h-3 w-3 shrink-0 opacity-60" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
             </div>
           )}
         </div>

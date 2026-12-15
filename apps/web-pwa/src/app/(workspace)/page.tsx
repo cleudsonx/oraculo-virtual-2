@@ -37,6 +37,7 @@ export default function WorkspaceHomePage() {
   }, [impersonateLevel, token]);
 
   const { loadConversation, resetConversation, conversationId, sendMessage } = chat;
+  const { pendingPrompt, setPendingPrompt, selectedSourceIds, refreshSidebarData, setStudioTab, setStudioOpen } = ws;
 
   // Sincroniza seleção de conversa pela sidebar esquerda
   useEffect(() => {
@@ -51,6 +52,35 @@ export default function WorkspaceHomePage() {
       resetConversation();
     }
   }, [resetConversation, ws.newChatCounter]);
+
+  // Executa consulta disparada a partir do Grafo Vivo ("Consultar este conceito no Chat")
+  useEffect(() => {
+    if (!pendingPrompt || !token) return;
+    const promptToRun = pendingPrompt;
+    setPendingPrompt(null);
+    sendMessage({
+      text: promptToRun,
+      rigorMode,
+      gemSlug,
+      webgpuReady: webgpu.ready,
+      documentIds: selectedSourceIds,
+      onDone: () => {
+        refreshSidebarData();
+        refreshProfile();
+      },
+    });
+  }, [
+    gemSlug,
+    pendingPrompt,
+    refreshProfile,
+    refreshSidebarData,
+    rigorMode,
+    selectedSourceIds,
+    sendMessage,
+    setPendingPrompt,
+    token,
+    webgpu.ready,
+  ]);
 
   const groupedFolders = useMemo(() => {
     const map = new Map<string, SourceDocument[]>();

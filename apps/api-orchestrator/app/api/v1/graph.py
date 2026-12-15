@@ -63,6 +63,10 @@ async def get_knowledge_graph(
     if not authorized_concept_ids:
         return {"nodes": [], "edges": []}
 
+    concept_docs: dict[UUID, list[str]] = {}
+    for r in gdc_rows:
+        concept_docs.setdefault(r.concept_id, []).append(str(r.document_id))
+
     concepts = (
         await db.execute(select(GraphConcept).where(GraphConcept.id.in_(authorized_concept_ids)))
     ).scalars().all()
@@ -83,6 +87,7 @@ async def get_knowledge_graph(
                 "name": c.name,
                 "category": c.category,
                 "summary": c.summary,
+                "document_ids": concept_docs.get(c.id, []),
             }
             for c in concepts
         ],

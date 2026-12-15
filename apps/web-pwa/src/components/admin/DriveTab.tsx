@@ -85,7 +85,21 @@ interface LocalImportProgress {
 
 type SelectorMode = "explore" | "manual";
 
-const SUPPORTED_LOCAL_EXTS = [".pdf", ".docx", ".md", ".txt", ".markdown", ".jpg", ".jpeg", ".png", ".webp"];
+const SUPPORTED_LOCAL_EXTS = [
+  ".pdf",
+  ".docx",
+  ".md",
+  ".txt",
+  ".markdown",
+  ".jpg",
+  ".jpeg",
+  ".png",
+  ".webp",
+  ".mp3",
+  ".m4a",
+  ".wav",
+  ".ogg",
+];
 
 function extractDriveFolderId(raw: string): string {
   const trimmed = raw.trim();
@@ -680,7 +694,7 @@ export function DriveTab({
       <input
         ref={uploadInputRef}
         type="file"
-        accept=".pdf,.docx,.md,.txt,.jpg,.jpeg,.png,.webp"
+        accept=".pdf,.docx,.md,.txt,.jpg,.jpeg,.png,.webp,.mp3,.m4a,.wav,.ogg"
         onChange={handleFileSelected}
         className="hidden"
       />

@@ -42,12 +42,26 @@ SUPPORTED_IMAGE_MIMES = {
 
 SUPPORTED_IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff")
 
+SUPPORTED_AUDIO_MIMES = {
+    "audio/mpeg",
+    "audio/mp3",
+    "audio/mp4",
+    "audio/x-m4a",
+    "audio/wav",
+    "audio/x-wav",
+    "audio/ogg",
+    "audio/webm",
+}
+
+SUPPORTED_AUDIO_EXTS = (".mp3", ".m4a", ".wav", ".ogg", ".webm")
+
 SUPPORTED_BINARY_MIMES = {
     "application/pdf",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "text/plain",
     "text/markdown",
     *SUPPORTED_IMAGE_MIMES,
+    *SUPPORTED_AUDIO_MIMES,
 }
 
 _OCR_ENGINE: Any = None
@@ -203,6 +217,90 @@ def normalize_drive_folder_ref(raw: str) -> tuple[str, str | None]:
     return cleaned, resource_key
 
 
+def _format_audio_timestamp(seconds: float | int) -> str:
+    sec_int = max(0, int(seconds))
+    mins = sec_int // 60
+    secs = sec_int % 60
+    return f"{mins:02d}:{secs:02d}"
+
+
+def _transcribe_audio_cloudflare(
+    audio_bytes: bytes,
+    settings: Settings | None,
+) -> list[tuple[str, str, int]]:
+    """Transcreve áudio via Cloudflare Workers AI (@cf/openai/whisper-large-v3-turbo) com timestamps."""
+    if (
+        settings is None
+        or settings.ENV == "test"
+        or not settings.CLOUDFLARE_ACCOUNT_ID
+        or not settings.CLOUDFLARE_WORKERS_AI_TOKEN
+        or not audio_bytes
+    ):
+        return []
+
+    import httpx
+
+    url = (
+        f"https://api.cloudflare.com/client/v4/accounts/{settings.CLOUDFLARE_ACCOUNT_ID}"
+        "/ai/run/@cf/openai/whisper-large-v3-turbo"
+    )
+    headers = {
+        "Authorization": f"Bearer {settings.CLOUDFLARE_WORKERS_AI_TOKEN}",
+        "Content-Type": "application/json",
+    }
+    b64_audio = base64.b64encode(audio_bytes).decode("ascii")
+    try:
+        with httpx.Client(timeout=90.0) as client:
+            resp = client.post(url, headers=headers, json={"audio": b64_audio})
+        if resp.status_code != 200:
+            return []
+        result = resp.json().get("result") or {}
+    except Exception:
+        return []
+
+    raw_segments = result.get("segments")
+    if isinstance(raw_segments, list) and raw_segments:
+        grouped: list[tuple[str, str, int]] = []
+        bucket_start: int | None = None
+        bucket_texts: list[str] = []
+        for seg in raw_segments:
+            txt = str(seg.get("text") or "").strip()
+            if not txt:
+                continue
+            start_sec = int(float(seg.get("start") or 0))
+            if bucket_start is None:
+                bucket_start = start_sec
+            bucket_texts.append(txt)
+            if start_sec - bucket_start >= 45 and len(" ".join(bucket_texts).split()) >= 40:
+                end_sec = int(float(seg.get("end") or start_sec))
+                label = f"Áudio {_format_audio_timestamp(bucket_start)}–{_format_audio_timestamp(end_sec)}"
+                grouped.append((label, " ".join(bucket_texts), bucket_start))
+                bucket_start = None
+                bucket_texts = []
+        if bucket_texts and bucket_start is not None:
+            label = f"Áudio {_format_audio_timestamp(bucket_start)}"
+            grouped.append((label, " ".join(bucket_texts), bucket_start))
+        if grouped:
+            return grouped
+
+    full_txt = str(result.get("text") or "").strip()
+    if full_txt:
+        return [("Áudio 00:00", full_txt, 0)]
+    return []
+
+
+def _build_contextual_passage(
+    folder_name: str,
+    title: str,
+    doc_year: int | None,
+    citation_label: str,
+    text: str,
+) -> str:
+    """Prefixa metadados estruturais ao chunk antes da vetorização (Anthropic Contextual Retrieval)."""
+    year_str = str(doc_year) if doc_year else "s/d"
+    return f"[Pasta: {folder_name} | Documento: {title} | Ano: {year_str} | Seção: {citation_label}]\n{text}"
+
+
 def _split_words(text: str, max_words: int) -> list[str]:
     words = text.split()
     if not words:
@@ -277,6 +375,13 @@ def extract_text_segments_with_meta(
         decoded = data.decode("utf-8", errors="replace").strip()
         if decoded:
             segments.append(("Texto", decoded))
+        return segments, used_ocr
+
+    if mime_type in SUPPORTED_AUDIO_MIMES or lower_name.endswith(SUPPORTED_AUDIO_EXTS):
+        audio_segs = _transcribe_audio_cloudflare(data, settings)
+        if audio_segs:
+            segments.extend((label, txt) for label, txt, _ in audio_segs)
+            used_ocr = True
         return segments, used_ocr
 
     return segments, used_ocr
@@ -618,9 +723,17 @@ async def ingest_bytes_into_folder(
     if doc is not None and doc.file_hash == file_hash and doc.ingestion_status == "indexed":
         return {"status": "skipped", "document_id": str(doc.id), "title": title, "used_ocr": False}
 
-    segments, used_ocr = await asyncio.to_thread(
-        extract_text_segments_with_meta, title, mime_type, data, settings
-    )
+    start_seconds_by_label: dict[str, int] = {}
+    lower_name = title.casefold()
+    if mime_type in SUPPORTED_AUDIO_MIMES or lower_name.endswith(SUPPORTED_AUDIO_EXTS):
+        audio_segs = await asyncio.to_thread(_transcribe_audio_cloudflare, data, settings)
+        segments = [(lbl, txt) for lbl, txt, _ in audio_segs]
+        start_seconds_by_label = {lbl: sec for lbl, _, sec in audio_segs}
+        used_ocr = bool(segments)
+    else:
+        segments, used_ocr = await asyncio.to_thread(
+            extract_text_segments_with_meta, title, mime_type, data, settings
+        )
     if not segments:
         if doc is None:
             doc = Document(
@@ -655,7 +768,18 @@ async def ingest_bytes_into_folder(
         data,
     )
 
-    base_meta: dict[str, Any] = {"used_ocr": used_ocr}
+    auto_topics = [name for name, _ in _extract_auto_concepts(title, full_text, max_concepts=4)]
+    clean_excerpt = " ".join(full_text.split())[:260]
+    if len(full_text) > 260:
+        clean_excerpt = f"{clean_excerpt}..."
+
+    base_meta: dict[str, Any] = {
+        "used_ocr": used_ocr,
+        "source_guide": {
+            "summary_excerpt": clean_excerpt,
+            "key_topics": auto_topics,
+        },
+    }
     if md5_checksum:
         base_meta["md5_checksum"] = md5_checksum
 
@@ -692,19 +816,30 @@ async def ingest_bytes_into_folder(
         doc.metadata_ = {**(doc.metadata_ or {}), **base_meta}
         await db.execute(delete(DocumentChunk).where(DocumentChunk.document_id == doc.id))
 
-    raw_chunks: list[tuple[str, str, str]] = []
+    raw_chunks: list[tuple[str, str, str, int | None]] = []
     for citation_label, seg_text in segments:
+        start_sec = start_seconds_by_label.get(citation_label)
+        if start_sec is None:
+            m_audio = re.match(r"Áudio\s+(\d{2}):(\d{2})", citation_label)
+            if m_audio:
+                start_sec = int(m_audio.group(1)) * 60 + int(m_audio.group(2))
         for parent_text in _split_words(seg_text, 1400):
             for child_text in _split_words(parent_text, 350):
-                raw_chunks.append((child_text, parent_text, citation_label))
+                raw_chunks.append((child_text, parent_text, citation_label, start_sec))
 
+    contextual_passages = [
+        _build_contextual_passage(folder.name, title, doc_year, citation_label, child_text)
+        for child_text, _, citation_label, _ in raw_chunks
+    ]
     embedder = get_query_embedder()
     vectors = await asyncio.to_thread(
         embedder.embed_passages,
-        [c[0] for c in raw_chunks],
+        contextual_passages,
     )
 
-    for idx, ((child_text, parent_text, citation_label), vec) in enumerate(zip(raw_chunks, vectors)):
+    for idx, ((child_text, parent_text, citation_label, start_sec), vec) in enumerate(
+        zip(raw_chunks, vectors)
+    ):
         db.add(
             DocumentChunk(
                 document_id=doc.id,
@@ -712,6 +847,7 @@ async def ingest_bytes_into_folder(
                 content=child_text,
                 parent_content=parent_text,
                 citation_label=citation_label,
+                start_second=start_sec,
                 embedding=vec,
             )
         )
@@ -846,7 +982,7 @@ def _list_and_download_drive_files_sync(
             payloads.append({"id": fid, "name": item["name"], "skipped_md5": True})
             continue
 
-        item_weight = 4 if mime == "application/pdf" else 1
+        item_weight = 4 if (mime == "application/pdf" or mime in SUPPORTED_AUDIO_MIMES) else 1
         if batch_weight > 0 and batch_weight + item_weight > max_batch_weight:
             pending_count += 1
             continue

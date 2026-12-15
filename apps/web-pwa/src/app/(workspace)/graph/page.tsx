@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Network } from "lucide-react";
 import { fetchKnowledgeGraph } from "@/lib/api";
 import { useAuth } from "@/hooks/useAuth";
@@ -10,6 +11,7 @@ import { KnowledgeGraphCanvas } from "@/components/graph/KnowledgeGraphCanvas";
 import { NodeInspector } from "@/components/graph/NodeInspector";
 
 export default function GraphPage() {
+  const router = useRouter();
   const { token, impersonateLevel } = useAuth();
   const ws = useWorkspace();
   const [data, setData] = useState<KnowledgeGraphData>({ nodes: [], edges: [] });
@@ -62,6 +64,15 @@ export default function GraphPage() {
             edges={data.edges}
             allNodes={data.nodes}
             theme={ws.theme}
+            onAskConcept={(concept) => {
+              if (concept.document_ids && concept.document_ids.length > 0) {
+                ws.setSelectedSourceIds(concept.document_ids);
+              }
+              ws.setPendingPrompt(
+                `Explique o conceito "${concept.name}" segundo as fontes selecionadas e suas conexões no acervo.`
+              );
+              router.push("/");
+            }}
           />
         </div>
       </div>

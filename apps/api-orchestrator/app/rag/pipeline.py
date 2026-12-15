@@ -27,6 +27,42 @@ def _sse_event(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
+def _build_followup_suggestions(
+    message: str,
+    chunks: list[RetrievedChunk],
+    glossary_matches: list[Any],
+) -> list[str]:
+    """Sugere até 3 perguntas de acompanhamento ancoradas estritamente nas fontes recuperadas."""
+    if not chunks:
+        return []
+
+    suggestions: list[str] = []
+    seen: set[str] = {message.strip().casefold()}
+
+    def _add(q: str) -> None:
+        cleaned = q.strip()
+        key = cleaned.casefold()
+        if cleaned and key not in seen and len(suggestions) < 3:
+            seen.add(key)
+            suggestions.append(cleaned)
+
+    years = sorted({c.doc_year for c in chunks if c.doc_year is not None})
+    if len(years) >= 2:
+        _add(f"Compare as orientações entre {years[0]} e {years[-1]} sobre este tema.")
+
+    for term in glossary_matches[:2]:
+        canonical = getattr(term, "canonical_term", None)
+        if canonical:
+            _add(f"Quais são os fundamentos e orientações sobre {canonical} nas fontes?")
+
+    for c in chunks[:3]:
+        short_title = c.title.rsplit(".", 1)[0][:45].strip()
+        if short_title:
+            _add(f"Quais pontos principais aparecem em \"{short_title}\"?")
+
+    return suggestions
+
+
 def _serialize_citations(chunks: list[RetrievedChunk]) -> list[dict[str, Any]]:
     return [
         {
@@ -194,6 +230,7 @@ async def run_chat_stream(
     top_chunks = reranker.rerank(retrieval_query, candidates, top_n=6)
     has_restricted_acl = any(c.mirror_drive_acl for c in top_chunks)
     citations = _serialize_citations(top_chunks)
+    suggestions = _build_followup_suggestions(message, top_chunks, glossary_matches)
 
     # Modo Canônico (0% LLM)
     if rigor_mode == "canonical":
@@ -234,6 +271,8 @@ async def run_chat_stream(
 
         yield _sse_event("citations", {"conversation_id": str(conv.id), "citations": final_citations})
         yield _sse_event("token", {"token": answer_md})
+        if found and suggestions:
+            yield _sse_event("suggestions", {"suggestions": suggestions})
         yield _sse_event(
             "done",
             {
@@ -357,6 +396,8 @@ async def run_chat_stream(
             has_restricted_folder_acl=has_restricted_acl,
         )
 
+    if suggestions:
+        yield _sse_event("suggestions", {"suggestions": suggestions})
     yield _sse_event(
         "done",
         {

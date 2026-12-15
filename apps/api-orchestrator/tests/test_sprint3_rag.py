@@ -209,7 +209,8 @@ async def test_canonical_mode_extractive_acl_and_chronological_diff(
 
     events = _parse_sse(resp.text)
     ev_names = [e[0] for e in events]
-    assert ev_names == ["citations", "token", "done"]
+    assert ev_names == ["citations", "token", "suggestions", "done"]
+    assert len(events[2][1]["suggestions"]) >= 1
 
     citations = events[0][1]["citations"]
     titles = {c["title"] for c in citations}
@@ -223,7 +224,7 @@ async def test_canonical_mode_extractive_acl_and_chronological_diff(
     assert "Alerta Cronológico entre Versões" in token_md
     assert "[Áudio 02:05]" in token_md
     assert "SEGREDO_COORDENACAO" not in token_md
-    assert events[2][1]["engine_used"] == "extractive"
+    assert events[3][1]["engine_used"] == "extractive"
 
 
 @pytest.mark.asyncio
@@ -485,4 +486,46 @@ async def test_rebuild_knowledge_graph_is_idempotent(
     assert first["edges"] == second["edges"]
     edges = (await db_session.execute(select(GraphEdge))).scalars().all()
     assert all(e.cooccurrence_weight == 1 for e in edges)
+
+
+@pytest.mark.asyncio
+async def test_sprint_c_contextual_header_graph_docs_and_source_guide(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    from app.services.ingestion import _build_contextual_passage, ingest_bytes_into_folder
+
+    headered = _build_contextual_passage("Cartas", "Carta IV.jpg", 1978, "Imagem (OCR)", "Conteúdo teste")
+    assert headered.startswith("[Pasta: Cartas | Documento: Carta IV.jpg | Ano: 1978 | Seção: Imagem (OCR)]")
+
+    folder = DriveFolder(drive_folder_id="fld-ctx", name="Cartas", min_access_level=10, authority_weight=3)
+    db_session.add(folder)
+    await db_session.flush()
+
+    res = await ingest_bytes_into_folder(
+        db=db_session,
+        folder=folder,
+        drive_file_id="doc-ctx-1",
+        title="Carta do Amanhecer (1980).txt",
+        mime_type="text/plain",
+        data=b"Doutrina do Amanhecer e Passe Magnetico para estudo dos Jaguares em 1980.",
+    )
+    assert res["status"] == "indexed"
+
+    src_resp = await client.get(
+        "/v1/sources",
+        headers={"Authorization": "Bearer test:uid-ctx:ctx@exemplo.com"},
+    )
+    assert src_resp.status_code == 200
+    items = src_resp.json()["items"]
+    assert len(items) == 1
+    assert "Doutrina do Amanhecer" in (items[0].get("summary_excerpt") or "")
+
+    graph_resp = await client.get(
+        "/v1/graph",
+        headers={"Authorization": "Bearer test:uid-ctx:ctx@exemplo.com"},
+    )
+    assert graph_resp.status_code == 200
+    nodes = graph_resp.json()["nodes"]
+    assert any(len(n.get("document_ids") or []) >= 1 for n in nodes)
+
 

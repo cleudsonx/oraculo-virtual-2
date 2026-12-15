@@ -17,6 +17,64 @@ interface ParsedChart {
   data: ChartDatum[];
 }
 
+function InlineCitationBadge({
+  part,
+  cit,
+  isLight,
+  onSelectCitation,
+}: {
+  part: string;
+  cit: CitationItem;
+  isLight?: boolean;
+  onSelectCitation: (c: CitationItem) => void;
+}) {
+  return (
+    <span className="group relative mx-0.5 inline-block align-baseline">
+      <button
+        type="button"
+        onClick={() => onSelectCitation(cit)}
+        className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold transition ${
+          isLight
+            ? "bg-blue-100/90 text-blue-700 hover:bg-blue-200"
+            : "bg-accent-blue/20 text-accent-blue hover:bg-accent-blue/35"
+        }`}
+      >
+        {part}
+      </button>
+      <span
+        role="tooltip"
+        className={`pointer-events-none invisible absolute bottom-full left-1/2 z-40 mb-1.5 w-64 -translate-x-1/2 rounded-xl border p-2.5 text-left opacity-0 shadow-xl transition-all duration-150 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100 ${
+          isLight
+            ? "border-slate-200 bg-white text-slate-800"
+            : "border-white/15 bg-[#1a1d24] text-gray-100"
+        }`}
+      >
+        <span className="block truncate text-[11px] font-semibold">
+          {cit.title}
+        </span>
+        <span
+          className={`mt-0.5 block truncate text-[10px] ${
+            isLight ? "text-slate-500" : "text-gray-400"
+          }`}
+        >
+          {cit.folder_name} • {cit.citation_label}
+          {cit.doc_year ? ` • ${cit.doc_year}` : ""}
+        </span>
+        <span
+          className={`mt-1.5 line-clamp-3 block text-[11px] leading-snug ${
+            isLight ? "text-slate-600" : "text-gray-300"
+          }`}
+        >
+          {cit.snippet}
+        </span>
+        <span className="mt-1.5 block text-[10px] font-medium text-accent-blue">
+          Clique para abrir no Raio-X →
+        </span>
+      </span>
+    </span>
+  );
+}
+
 function renderWithCitations(
   node: React.ReactNode,
   citations: CitationItem[],
@@ -44,19 +102,13 @@ function renderWithCitations(
         );
       }
       return (
-        <button
+        <InlineCitationBadge
           key={`cb-${idx}`}
-          type="button"
-          onClick={() => onSelectCitation(cit)}
-          title={`${cit.title} — ${cit.citation_label}`}
-          className={`mx-0.5 inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold transition ${
-            isLight
-              ? "bg-blue-100/90 text-blue-700 hover:bg-blue-200"
-              : "bg-accent-blue/20 text-accent-blue hover:bg-accent-blue/35"
-          }`}
-        >
-          {part}
-        </button>
+          part={part}
+          cit={cit}
+          isLight={isLight}
+          onSelectCitation={onSelectCitation}
+        />
       );
     });
   }

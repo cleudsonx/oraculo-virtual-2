@@ -1,5 +1,6 @@
 "use client";
 
+import { Sparkles } from "lucide-react";
 import type { GraphEdge, GraphNode } from "@/lib/types";
 
 export function NodeInspector({
@@ -7,11 +8,13 @@ export function NodeInspector({
   edges,
   allNodes,
   theme = "dark",
+  onAskConcept,
 }: {
   node: GraphNode | null;
   edges: GraphEdge[];
   allNodes: GraphNode[];
   theme?: "dark" | "light";
+  onAskConcept?: (node: GraphNode) => void;
 }) {
   const isLight = theme === "light";
 
@@ -59,6 +62,16 @@ export function NodeInspector({
           <p className={`mt-1 text-xs ${isLight ? "text-slate-600" : "text-gray-300"}`}>
             {node.summary}
           </p>
+        )}
+        {onAskConcept && (
+          <button
+            type="button"
+            onClick={() => onAskConcept(node)}
+            className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-accent-blue px-3 py-2 text-xs font-medium text-white transition hover:opacity-90"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            Consultar este conceito no Chat
+          </button>
         )}
       </div>
 

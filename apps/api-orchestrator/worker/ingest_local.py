@@ -7,7 +7,21 @@ from pathlib import Path
 
 import httpx
 
-SUPPORTED_EXTS = {".pdf", ".docx", ".txt", ".md", ".jpg", ".jpeg", ".png", ".webp", ".tiff"}
+SUPPORTED_EXTS = {
+    ".pdf",
+    ".docx",
+    ".txt",
+    ".md",
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".webp",
+    ".tiff",
+    ".mp3",
+    ".m4a",
+    ".wav",
+    ".ogg",
+}
 
 
 def main() -> int:

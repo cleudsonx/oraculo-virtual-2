@@ -9,10 +9,13 @@ import type { StudioTab } from "@/components/studio/StudioPanel";
 interface WorkspaceContextValue {
   sources: SourceDocument[];
   selectedSourceIds: string[];
+  setSelectedSourceIds: React.Dispatch<React.SetStateAction<string[]>>;
   toggleSource: (id: string) => void;
   toggleSourcesBatch: (ids: string[]) => void;
   selectAllSources: () => void;
   clearSources: () => void;
+  pendingPrompt: string | null;
+  setPendingPrompt: React.Dispatch<React.SetStateAction<string | null>>;
   theme: "dark" | "light";
   toggleTheme: () => void;
   conversations: ConversationSummary[];
@@ -39,6 +42,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [studioOpen, setStudioOpen] = useState(false);
   const [studioTab, setStudioTab] = useState<StudioTab>("studio");
   const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -113,10 +117,13 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       value={{
         sources,
         selectedSourceIds,
+        setSelectedSourceIds,
         toggleSource,
         toggleSourcesBatch,
         selectAllSources,
         clearSources,
+        pendingPrompt,
+        setPendingPrompt,
         theme,
         toggleTheme,
         conversations,

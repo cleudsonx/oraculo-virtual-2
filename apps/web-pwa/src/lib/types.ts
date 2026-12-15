@@ -77,6 +77,7 @@ export interface ChatMessageItem {
   rigor_mode?: RigorMode | null;
   engine_used?: EngineUsed | string | null;
   citations: CitationItem[];
+  suggestions?: string[];
   created_at?: string;
 }
 
@@ -93,6 +94,7 @@ export interface GraphNode {
   name: string;
   category: string;
   summary: string | null;
+  document_ids?: string[];
 }
 
 export interface GraphEdge {
@@ -114,4 +116,6 @@ export interface SourceDocument {
   authority_weight: number;
   mime_type: string;
   has_r2_media: boolean;
+  summary_excerpt?: string | null;
+  key_topics?: string[];
 }

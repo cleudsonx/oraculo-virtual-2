@@ -139,6 +139,11 @@ export function useChatStream(token: string | null, impersonateLevel: number | n
                   context_text: payload.context_text,
                   fullText: "",
                 };
+              } else if (evName === "suggestions") {
+                const suggestions: string[] = Array.isArray(payload.suggestions) ? payload.suggestions : [];
+                setMessages((prev) =>
+                  prev.map((m) => (m.id === assistantMsgId ? { ...m, suggestions } : m))
+                );
               } else if (evName === "done") {
                 setMessages((prev) =>
                   prev.map((m) =>

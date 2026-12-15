@@ -49,6 +49,7 @@ async def list_authorized_sources(
         if not allowed:
             continue
 
+        guide = (doc.metadata_ or {}).get("source_guide") or {}
         items.append(
             {
                 "id": str(doc.id),
@@ -58,6 +59,8 @@ async def list_authorized_sources(
                 "authority_weight": doc.authority_weight,
                 "mime_type": doc.mime_type,
                 "has_r2_media": doc.r2_object_key is not None,
+                "summary_excerpt": guide.get("summary_excerpt"),
+                "key_topics": guide.get("key_topics") or [],
             }
         )
 
