@@ -7,6 +7,31 @@ interface WorkerExecutionContext {
 
 const FIREBASE_AUTH_ORIGIN = "https://acervo-vivo-ia.firebaseapp.com";
 
+const SECURITY_HEADERS: Record<string, string> = {
+  "Strict-Transport-Security": "max-age=63072000; includeSubDomains; preload",
+  "X-Frame-Options": "DENY",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+  "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
+  "Content-Security-Policy":
+    "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://apis.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://*.a.run.app https://*.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.r2.cloudflarestorage.com https://huggingface.co https://*.hf.co https://raw.githubusercontent.com; frame-src https://*.firebaseapp.com https://accounts.google.com; media-src 'self' https://*.r2.cloudflarestorage.com;",
+};
+
+function withSecurityHeaders(response: Response): Response {
+  const headers = new Headers(response.headers);
+  for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
+    if (!headers.has(k)) {
+      headers.set(k, v);
+    }
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 export default {
   async fetch(
     request: Request,
@@ -45,7 +70,7 @@ export default {
       });
     }
 
-    return (
+    const response = await (
       vinextHandler as {
         fetch: (
           req: Request,
@@ -54,5 +79,6 @@ export default {
         ) => Promise<Response>;
       }
     ).fetch(request, env, ctx);
+    return withSecurityHeaders(response);
   },
 };
